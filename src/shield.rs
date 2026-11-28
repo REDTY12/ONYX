@@ -465,6 +465,8 @@ pub fn build_site_init_script(
         }} catch (_) {{}}
     }}
 
+    postIpc({{ cmd: "page_alive", tab_id: TAB_ID }});
+
     if (SEND_DNT) {{
         try {{
             Object.defineProperty(Navigator.prototype, "doNotTrack", {{
@@ -992,11 +994,6 @@ pub fn build_site_init_script(
         return true;
     }};
 
-        const payload = {{ cmd: "hotkey", action: action }};
-        if (typeof count === "number") payload.count = count;
-        postIpc(payload);
-    }}
-
     window.addEventListener("keydown", function(e) {{
         const k = (e.key || "").toLowerCase();
 
@@ -1045,7 +1042,7 @@ pub fn build_site_init_script(
                 sendKey("workspace", parseInt(e.key, 10));
                 return;
             }}
-            if (e.key === "`") {{
+            if (e.code === "Backquote") {{
                 e.preventDefault();
                 sendKey("panic");
                 return;
@@ -1084,7 +1081,7 @@ pub fn build_site_init_script(
             sendKey("zoom_reset");
             return;
         }}
-        if (e.key === "\\") {{
+        if (e.code === "Backslash") {{
             e.preventDefault();
             sendKey("split_toggle");
             return;

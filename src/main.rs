@@ -1903,6 +1903,13 @@ impl BrowserApp {
             "intro_done" => {
                 self.intro_webview = None;
             }
+            "page_alive" => {
+                if let Some(id) = payload.tab_id {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.loading_since = None;
+                    }
+                }
+            }
             "media_state" => {
                 if let Some(id) = payload.tab_id {
                     match payload.action.as_deref().unwrap_or("") {
@@ -2514,7 +2521,7 @@ impl BrowserApp {
             .iter()
             .filter(|t| {
                 t.loading_since
-                    .map(|s| now.duration_since(s) >= Duration::from_secs(20))
+                    .map(|s| now.duration_since(s) >= Duration::from_secs(40))
                     .unwrap_or(false)
             })
             .map(|t| (t.id, t.url.clone()))
