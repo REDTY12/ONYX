@@ -772,6 +772,13 @@ function renderTabs(tabs, activeId) {
             e.preventDefault();
             sendCmd({ cmd: "freeze_tab", tab_id: t.id });
         });
+        el.addEventListener("mousedown", function(e) {
+            if (e.button === 1) {
+                e.preventDefault();
+                e.stopPropagation();
+                sendCmd({ cmd: "close_tab", tab_id: t.id });
+            }
+        });
         list.appendChild(el);
     });
 
@@ -813,6 +820,12 @@ window.__onyxFocusUrl = function() {
     const input = document.getElementById("url-input");
     input.focus();
     input.select();
+};
+
+window.__onyxBlurUrl = function() {
+    const input = document.getElementById("url-input");
+    if (input) input.blur();
+    setPanel([]);
 };
 
 window.__onyxShowToast = function(text) {
@@ -991,11 +1004,7 @@ document.getElementById("tab-strip").addEventListener("mousedown", function(e) {
         sendCmd({ cmd: "drag_window" });
     }
 });
-document.getElementById("tab-strip").addEventListener("dblclick", function(e) {
-    if (e.target.id === "tab-strip" || e.target.id === "tab-drag-spacer") {
-        sendCmd({ cmd: "window_control", action: "toggle_maximize" });
-    }
-});
+
 
 document.getElementById("wc-close").addEventListener("click", function() {
     sendCmd({ cmd: "window_control", action: "close" });
@@ -1068,6 +1077,10 @@ urlInputEl.addEventListener("keydown", function(e) {
 });
 
 window.addEventListener("keydown", function(e) {
+    if (e.key === "Escape") {
+        sendCmd({ cmd: "hotkey", action: "escape" });
+        return;
+    }
     if (e.key === "F11") {
         e.preventDefault();
         sendCmd({ cmd: "hotkey", action: "toggle_zen" });
@@ -1151,8 +1164,12 @@ pub fn build_internal_page_html(
     box-sizing: border-box;
     margin: 0;
     padding: 0;
+    user-select: none;
     -webkit-tap-highlight-color: transparent;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+}
+input, textarea {
+    user-select: text;
 }
 button, input, select, textarea {
     -webkit-appearance: none;
@@ -1181,16 +1198,19 @@ html, body {
     -webkit-font-smoothing: antialiased;
 }
 ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-    background: #000000;
+    width: 6px;
+    height: 6px;
+    background: transparent;
+}
+::-webkit-scrollbar-track {
+    background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-    background: #26262A;
+    background: rgba(255, 255, 255, 0.18);
     border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-    background: #3C3C42;
+    background: rgba(255, 255, 255, 0.30);
 }
 .lg-surface {
     background:
@@ -2033,6 +2053,9 @@ select.select-box option {
     background: rgba(255, 255, 255, 0.15);
     transform: scale(0.97);
 }
+button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
+    user-select: none;
+}
 .btn-primary {
     background: linear-gradient(180deg, #FFFFFF, #E8E8EC);
     color: #000000;
@@ -2722,6 +2745,13 @@ function renderHome() {
         card.appendChild(del);
         card.addEventListener("click", function() {
             sendCmd({ cmd: "navigate", url: item.url });
+        });
+        card.addEventListener("contextmenu", function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            CFG.quick_links.splice(idx, 1);
+            sendCmd({ cmd: "update_config", config: CFG });
+            renderHome();
         });
         grid.appendChild(card);
     });
@@ -3424,6 +3454,10 @@ byId("btn-clear-wallpaper", function() {
 });
 
 window.addEventListener("keydown", function(e) {
+    if (e.key === "Escape") {
+        sendCmd({ cmd: "hotkey", action: "escape" });
+        return;
+    }
     if (e.key === "F11") {
         e.preventDefault();
         sendCmd({ cmd: "hotkey", action: "toggle_zen" });
@@ -3635,8 +3669,12 @@ pub fn build_dropdown_html() -> String {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
+    user-select: none;
     -webkit-tap-highlight-color: transparent;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+}
+input, textarea {
+    user-select: text;
 }
 html, body {
     width: 100%;
@@ -3809,8 +3847,12 @@ pub fn build_menu_html(config: &AppConfig) -> String {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
+    user-select: none;
     -webkit-tap-highlight-color: transparent;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+}
+input, textarea {
+    user-select: text;
 }
 html, body {
     width: 100%;
@@ -4082,8 +4124,12 @@ pub fn build_download_html(name: &str, size_text: &str) -> String {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
+    user-select: none;
     -webkit-tap-highlight-color: transparent;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+}
+input, textarea {
+    user-select: text;
 }
 html, body {
     width: 100%;
@@ -4389,4 +4435,329 @@ document.getElementById("retry").addEventListener("click", function() {
         .replace("__TIP3__", tip3)
         .replace("__RETRY__", retry)
         .replace("__TARGET__", &serde_json::to_string(target_url).unwrap_or_else(|_| "\"\"".to_string()))
+}
+
+pub fn build_spotlight_html(config: &AppConfig, state_json: &str) -> String {
+    let en = config.language == "en";
+    let placeholder = if en { "Search tabs, history, settings or the web" } else { "Поиск по вкладкам, истории, настройкам и сети" };
+    let empty = if en { "Nothing found" } else { "Ничего не найдено" };
+    let labels = serde_json::json!({
+        "tab": if en { "Tab" } else { "Вкладка" },
+        "history": if en { "History" } else { "История" },
+        "command": if en { "Command" } else { "Команда" },
+        "web": if en { "Go" } else { "Переход" },
+        "settings": if en { "Settings" } else { "Настройки" },
+        "extensions": if en { "Extensions" } else { "Расширения" },
+        "downloads": if en { "Downloads" } else { "Загрузки" },
+        "historyPage": if en { "Open history" } else { "Открыть журнал" },
+        "zen": if en { "Zen mode" } else { "Режим Дзен" },
+        "zoomReset": if en { "Reset zoom" } else { "Сбросить масштаб" },
+        "clear": if en { "Clear cache and cookies" } else { "Очистить кэш и Cookie" },
+        "newTab": if en { "New tab" } else { "Новая вкладка" }
+    });
+
+    let html = r####"<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Spotlight</title>
+<style>
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+}
+html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+#card {
+    position: absolute;
+    left: 50%;
+    top: 14vh;
+    transform: translateX(-50%);
+    width: min(620px, calc(100% - 64px));
+    max-height: 66vh;
+    border-radius: 18px;
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.04) 45%, rgba(255, 255, 255, 0.015) 100%),
+        rgba(22, 22, 26, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.32), 0 30px 60px -12px rgba(0, 0, 0, 0.95);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: cardIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes cardIn {
+    from { opacity: 0; transform: translateX(-50%) translateY(-8px); }
+    to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+#head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 52px;
+    padding: 0 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-shrink: 0;
+}
+#head svg {
+    width: 17px;
+    height: 17px;
+    stroke: #86868B;
+    fill: none;
+    stroke-width: 1.5;
+    flex-shrink: 0;
+}
+#query {
+    flex: 1;
+    height: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #F5F5F7;
+    font-size: 15px;
+}
+#query::placeholder {
+    color: #86868B;
+}
+#list {
+    overflow-y: auto;
+    padding: 6px;
+    scrollbar-width: thin;
+}
+#list::-webkit-scrollbar {
+    width: 6px;
+}
+#list::-webkit-scrollbar-track {
+    background: transparent;
+}
+#list::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+}
+.row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 38px;
+    padding: 0 12px;
+    border-radius: 12px;
+    cursor: pointer;
+    color: #F5F5F7;
+    font-size: 13px;
+}
+.row.active, .row:hover {
+    background: rgba(255, 255, 255, 0.10);
+}
+.left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    overflow: hidden;
+}
+.left img {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+}
+.left svg {
+    width: 14px;
+    height: 14px;
+    stroke: #86868B;
+    fill: none;
+    stroke-width: 1.5;
+}
+.text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.tag {
+    font-size: 11px;
+    color: #86868B;
+    flex-shrink: 0;
+}
+.empty {
+    padding: 20px;
+    text-align: center;
+    color: #86868B;
+    font-size: 13px;
+}
+</style>
+</head>
+<body>
+<div id="card">
+    <div id="head">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+        <input id="query" type="text" autocomplete="off" spellcheck="false" placeholder="__PLACEHOLDER__" />
+    </div>
+    <div id="list"></div>
+</div>
+<script>
+const LABELS = __LABELS__;
+const STATE = __STATE__;
+const EMPTY_TEXT = __EMPTY__;
+const query = document.getElementById("query");
+const list = document.getElementById("list");
+let items = [];
+let cursor = 0;
+
+function post(payload) {
+    try {
+        if (window.ipc && window.ipc.postMessage) {
+            window.ipc.postMessage(JSON.stringify(payload));
+        }
+    } catch (_) {}
+}
+
+function hostOf(url) {
+    try {
+        return new URL(url).hostname;
+    } catch (_) {
+        return "";
+    }
+}
+
+function iconFor(url) {
+    const host = hostOf(url);
+    if (host) {
+        return '<img src="https://icons.duckduckgo.com/ip3/' + encodeURIComponent(host) + '.ico" onerror="this.style.display=\'none\'" />';
+    }
+    return '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>';
+}
+
+function baseItems() {
+    const result = [];
+    (STATE.tabs || []).forEach(function(t) {
+        result.push({
+            label: t.title || t.url,
+            tag: LABELS.tab,
+            icon: iconFor(t.url),
+            pick: { kind: "tab", tab_id: t.id, target: t.url }
+        });
+    });
+    (STATE.history || []).slice(0, 40).forEach(function(h) {
+        result.push({
+            label: h.title || h.url,
+            tag: LABELS.history,
+            icon: iconFor(h.url),
+            pick: { kind: "url", target: h.url }
+        });
+    });
+    const commands = [
+        { label: LABELS.settings, target: "onyx://settings" },
+        { label: LABELS.extensions, target: "onyx://extensions" },
+        { label: LABELS.historyPage, target: "onyx://history" }
+    ];
+    commands.forEach(function(c) {
+        result.push({ label: c.label, tag: LABELS.command, icon: null, pick: { kind: "url", target: c.target } });
+    });
+    result.push({ label: LABELS.downloads, tag: LABELS.command, icon: null, pick: { kind: "action", target: "downloads" } });
+    result.push({ label: LABELS.zen, tag: LABELS.command, icon: null, pick: { kind: "action", target: "zen" } });
+    result.push({ label: LABELS.zoomReset, tag: LABELS.command, icon: null, pick: { kind: "action", target: "zoom_reset" } });
+    result.push({ label: LABELS.clear, tag: LABELS.command, icon: null, pick: { kind: "action", target: "clear" } });
+    result.push({ label: LABELS.newTab, tag: LABELS.command, icon: null, pick: { kind: "new_tab", target: "" } });
+    return result;
+}
+
+function render() {
+    const q = query.value.trim().toLowerCase();
+    const pool = baseItems();
+    let filtered = q
+        ? pool.filter(function(it) { return it.label.toLowerCase().indexOf(q) !== -1 || (it.pick.target || "").toLowerCase().indexOf(q) !== -1; })
+        : pool;
+    filtered = filtered.slice(0, 9);
+    if (q) {
+        filtered.unshift({ label: query.value.trim(), tag: LABELS.web, icon: null, pick: { kind: "url", target: query.value.trim() } });
+    }
+    items = filtered;
+    if (cursor >= items.length) cursor = 0;
+    list.innerHTML = "";
+    if (!items.length) {
+        const e = document.createElement("div");
+        e.className = "empty";
+        e.textContent = EMPTY_TEXT;
+        list.appendChild(e);
+        return;
+    }
+    items.forEach(function(it, idx) {
+        const row = document.createElement("div");
+        row.className = "row" + (idx === cursor ? " active" : "");
+        row.innerHTML = '<div class="left">' + (it.icon || '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>') + '<span class="text"></span></div><span class="tag"></span>';
+        row.querySelector(".text").textContent = it.label;
+        row.querySelector(".tag").textContent = it.tag;
+        row.addEventListener("mouseenter", function() { cursor = idx; highlight(); });
+        row.addEventListener("mousedown", function(e) {
+            e.preventDefault();
+            commit(it);
+        });
+        list.appendChild(row);
+    });
+}
+
+function highlight() {
+    document.querySelectorAll(".row").forEach(function(el, idx) {
+        el.classList.toggle("active", idx === cursor);
+    });
+}
+
+function commit(it) {
+    if (!it) return;
+    const pick = it.pick;
+    if (pick.kind === "action") {
+        if (pick.target === "downloads") post({ cmd: "open_downloads" });
+        else if (pick.target === "zen") post({ cmd: "hotkey", action: "toggle_zen" });
+        else if (pick.target === "zoom_reset") post({ cmd: "hotkey", action: "zoom_reset" });
+        else if (pick.target === "clear") post({ cmd: "clear_browsing_data" });
+        post({ cmd: "spotlight_close" });
+        return;
+    }
+    post({ cmd: "spotlight_pick", kind: pick.kind, target: pick.target || "", tab_id: pick.tab_id || 0 });
+}
+
+query.addEventListener("input", function() { cursor = 0; render(); });
+query.addEventListener("keydown", function(e) {
+    if (e.key === "Escape") {
+        e.preventDefault();
+        post({ cmd: "spotlight_close" });
+    } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        cursor = Math.min(cursor + 1, Math.max(items.length - 1, 0));
+        highlight();
+    } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        cursor = Math.max(cursor - 1, 0);
+        highlight();
+    } else if (e.key === "Enter") {
+        e.preventDefault();
+        commit(items[cursor]);
+    }
+});
+
+document.body.addEventListener("mousedown", function(e) {
+    if (!e.target.closest("#card")) {
+        post({ cmd: "spotlight_close" });
+    }
+});
+
+render();
+query.focus();
+</script>
+</body>
+</html>"####;
+
+    html.replace("__PLACEHOLDER__", placeholder)
+        .replace("__LABELS__", &labels.to_string())
+        .replace("__STATE__", state_json)
+        .replace("__EMPTY__", &serde_json::to_string(empty).unwrap_or_else(|_| "\"\"".to_string()))
 }

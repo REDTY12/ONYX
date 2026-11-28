@@ -811,41 +811,200 @@ pub fn build_site_init_script(
         }}, 200);
     }}, {{ passive: true }});
 
+    function sendKey(action, count) {{
+        const payload = {{ cmd: "hotkey", action: action }};
+        if (typeof count === "number") payload.count = count;
+        postIpc(payload);
+    }}
+
     window.addEventListener("keydown", function(e) {{
+        const k = (e.key || "").toLowerCase();
+
         if (e.key === "F11") {{
             e.preventDefault();
-            postIpc({{ cmd: "hotkey", action: "toggle_zen" }});
+            sendKey("toggle_zen");
             return;
         }}
-        if (e.ctrlKey && !e.altKey) {{
-            const k = e.key.toLowerCase();
-            if (k === "t" && !e.shiftKey) {{
+        if (e.key === "F5") {{
+            e.preventDefault();
+            sendKey(e.shiftKey || e.ctrlKey ? "reload_hard" : "reload");
+            return;
+        }}
+        if (e.key === "F6") {{
+            e.preventDefault();
+            sendKey("focus_url");
+            return;
+        }}
+        if (e.key === "Escape") {{
+            sendKey("escape");
+            return;
+        }}
+        if (e.altKey && !e.ctrlKey) {{
+            if (e.key === "ArrowLeft") {{
                 e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "new_tab" }});
-            }} else if (k === "w" && !e.shiftKey) {{
+                sendKey("back");
+                return;
+            }}
+            if (e.key === "ArrowRight") {{
                 e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "close_tab" }});
-            }} else if (k === "l" && !e.shiftKey) {{
+                sendKey("forward");
+                return;
+            }}
+            if (k === "d") {{
                 e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "focus_url" }});
-            }} else if ((k === "k" || e.code === "Space") && !e.shiftKey) {{
-                e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "open_spotlight" }});
-            }} else if (e.key === "Tab") {{
-                e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "next_tab" }});
-            }} else if (k === "f" && e.shiftKey) {{
-                e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "toggle_zen" }});
-            }} else if (k === "m" && e.shiftKey) {{
-                e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "trim_ram" }});
-            }} else if (e.key === ",") {{
-                e.preventDefault();
-                postIpc({{ cmd: "hotkey", action: "open_settings" }});
+                sendKey("focus_url");
+                return;
             }}
         }}
+
+        if (!e.ctrlKey || e.altKey || e.metaKey) return;
+
+        if (e.key === "Tab") {{
+            e.preventDefault();
+            sendKey(e.shiftKey ? "prev_tab" : "next_tab");
+            return;
+        }}
+        if (e.key === ",") {{
+            e.preventDefault();
+            sendKey("open_settings");
+            return;
+        }}
+        if (e.code === "Space") {{
+            e.preventDefault();
+            sendKey("spotlight");
+            return;
+        }}
+        if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {{
+            e.preventDefault();
+            sendKey("zoom_in");
+            return;
+        }}
+        if (e.key === "-" || e.code === "NumpadSubtract") {{
+            e.preventDefault();
+            sendKey("zoom_out");
+            return;
+        }}
+        if (e.key === "0" || e.code === "Numpad0") {{
+            e.preventDefault();
+            sendKey("zoom_reset");
+            return;
+        }}
+        if (/^[1-9]$/.test(e.key)) {{
+            e.preventDefault();
+            sendKey("tab_index", parseInt(e.key, 10));
+            return;
+        }}
+
+        switch (k) {{
+            case "t":
+                e.preventDefault();
+                sendKey(e.shiftKey ? "reopen_tab" : "new_tab");
+                break;
+            case "w":
+                e.preventDefault();
+                sendKey("close_tab");
+                break;
+            case "F4":
+                break;
+            case "l":
+                e.preventDefault();
+                sendKey("focus_url");
+                break;
+            case "k":
+                e.preventDefault();
+                sendKey("spotlight");
+                break;
+            case "r":
+                e.preventDefault();
+                sendKey(e.shiftKey ? "reload_hard" : "reload");
+                break;
+            case "h":
+                e.preventDefault();
+                sendKey("open_history");
+                break;
+            case "j":
+                e.preventDefault();
+                sendKey("open_downloads");
+                break;
+            case "f":
+                if (e.shiftKey) {{
+                    e.preventDefault();
+                    sendKey("toggle_zen");
+                }}
+                break;
+            case "m":
+                if (e.shiftKey) {{
+                    e.preventDefault();
+                    sendKey("trim_ram");
+                }}
+                break;
+            default:
+                break;
+        }}
     }});
+
+    window.addEventListener("keydown", function(e) {{
+        if (e.ctrlKey && e.key === "F4") {{
+            e.preventDefault();
+            sendKey("close_tab");
+        }}
+    }});
+
+    window.addEventListener("mousedown", function(e) {{
+        if (e.button === 3) {{
+            e.preventDefault();
+            sendKey("back");
+        }} else if (e.button === 4) {{
+            e.preventDefault();
+            sendKey("forward");
+        }}
+    }});
+
+    window.addEventListener("wheel", function(e) {{
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        sendKey(e.deltaY < 0 ? "zoom_in" : "zoom_out");
+    }}, {{ passive: false }});
+
+    let mouseTimer = null;
+    window.addEventListener("mousemove", function(e) {{
+        if (mouseTimer) return;
+        mouseTimer = setTimeout(function() {{
+            mouseTimer = null;
+            postIpc({{ cmd: "mouse_y", scroll_y: e.clientY }});
+        }}, 120);
+    }}, {{ passive: true }});
+
+    (function trackLocation() {{
+        let lastUrl = "";
+        let lastTitle = "";
+        function report() {{
+            const url = window.location.href;
+            const title = document.title || window.location.hostname || url;
+            if (url === lastUrl && title === lastTitle) return;
+            lastUrl = url;
+            lastTitle = title;
+            postIpc({{ cmd: "page_meta", tab_id: TAB_ID, title: title, url: url }});
+        }}
+        try {{
+            const push = history.pushState;
+            history.pushState = function() {{
+                const result = push.apply(this, arguments);
+                setTimeout(report, 30);
+                return result;
+            }};
+            const replace = history.replaceState;
+            history.replaceState = function() {{
+                const result = replace.apply(this, arguments);
+                setTimeout(report, 30);
+                return result;
+            }};
+        }} catch (_) {{}}
+        window.addEventListener("popstate", function() {{ setTimeout(report, 30); }});
+        window.addEventListener("hashchange", function() {{ setTimeout(report, 30); }});
+        setInterval(report, 1200);
+        window.addEventListener("load", report);
+    }})();
 }})();"####,
         tab_id = tab_id,
         initial_scroll_y = initial_scroll_y,

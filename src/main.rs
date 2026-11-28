@@ -270,6 +270,163 @@ extern "system" {
     fn InvalidateRect(hwnd: *mut std::ffi::c_void, rect: *const std::ffi::c_void, erase: i32) -> i32;
 }
 
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn GetCursorPos(pt: *mut WinPoint) -> i32;
+    fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
+    fn IsZoomed(hwnd: *mut std::ffi::c_void) -> i32;
+    fn ReleaseCapture() -> i32;
+    fn SendMessageW(
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
+    fn CallWindowProcW(
+        prev: *const std::ffi::c_void,
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn DefWindowProcW(
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+}
+
+#[cfg(target_os = "windows")]
+static OLD_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe fn border_hit(hwnd: *mut std::ffi::c_void) -> Option<isize> {
+    if IsZoomed(hwnd) != 0 {
+        return None;
+    }
+    let mut pt = WinPoint { x: 0, y: 0 };
+    if GetCursorPos(&mut pt) == 0 {
+        return None;
+    }
+    let mut rect = WinRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return None;
+    }
+    let border = 6;
+    let on_left = pt.x >= rect.left && pt.x < rect.left + border;
+    let on_right = pt.x <= rect.right && pt.x > rect.right - border;
+    let on_top = pt.y >= rect.top && pt.y < rect.top + border;
+    let on_bottom = pt.y <= rect.bottom && pt.y > rect.bottom - border;
+
+    if on_top && on_left {
+        return Some(13);
+    }
+    if on_top && on_right {
+        return Some(14);
+    }
+    if on_bottom && on_left {
+        return Some(16);
+    }
+    if on_bottom && on_right {
+        return Some(17);
+    }
+    if on_left {
+        return Some(10);
+    }
+    if on_right {
+        return Some(11);
+    }
+    if on_top {
+        return Some(12);
+    }
+    if on_bottom {
+        return Some(15);
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn onyx_wndproc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    if msg == 0x0084 {
+        if let Some(hit) = border_hit(hwnd) {
+            return hit;
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let old = OLD_WNDPROC.load(std::sync::atomic::Ordering::SeqCst);
+    if old == 0 {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    CallWindowProcW(
+        old as *const std::ffi::c_void,
+        hwnd,
+        msg,
+        wparam,
+        lparam,
+    )
+}
+
+fn install_frame_proc(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        unsafe {
+            let previous = SetWindowLongPtrW(hwnd, -4, onyx_wndproc as *const () as usize as isize);
+            OLD_WNDPROC.store(previous, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
+fn start_window_drag(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd, 0x00A1, 2, 0);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
 fn paint_window_black(window: &Window) {
     #[cfg(target_os = "windows")]
     {
@@ -316,6 +473,9 @@ struct BrowserApp {
     toast_seq: u64,
     download_webview: Option<WebView>,
     download_seq: u64,
+    spotlight_webview: Option<WebView>,
+    closed_tabs: Vec<String>,
+    zen_peek: bool,
     dropdown_epoch: u64,
     tabs_epoch: u64,
     pending_dropdown: Option<serde_json::Value>,
@@ -372,6 +532,9 @@ impl BrowserApp {
             toast_seq: 0,
             download_webview: None,
             download_seq: 0,
+            spotlight_webview: None,
+            closed_tabs: Vec::new(),
+            zen_peek: false,
             dropdown_epoch: 0,
             tabs_epoch: 0,
             pending_dropdown: None,
@@ -412,10 +575,20 @@ impl BrowserApp {
         }
     }
 
+    fn bar_h(&self) -> f64 {
+        if self.config.zen_mode && !self.zen_peek {
+            0.0
+        } else if self.config.compact_tabs {
+            74.0
+        } else {
+            86.0
+        }
+    }
+
     fn content_rect(&self, window: &Window) -> Rect {
         let scale = window.scale_factor();
         let size = window.inner_size().to_logical::<f64>(scale);
-        let bar_h = self.config.bar_height();
+        let bar_h = self.bar_h();
         let content_h = (size.height - bar_h).max(100.0);
         Rect {
             position: WryLogicalPosition::new(0.0, bar_h).into(),
@@ -426,10 +599,10 @@ impl BrowserApp {
     fn shell_rect(&self, window: &Window) -> Rect {
         let scale = window.scale_factor();
         let size = window.inner_size().to_logical::<f64>(scale);
-        let bar_h = self.config.bar_height();
+        let bar_h = self.bar_h();
         Rect {
             position: WryLogicalPosition::new(0.0, 0.0).into(),
-            size: WryLogicalSize::new(size.width.max(400.0), bar_h).into(),
+            size: WryLogicalSize::new(size.width.max(400.0), bar_h.max(1.0)).into(),
         }
     }
 
@@ -439,7 +612,7 @@ impl BrowserApp {
         let width = (size.width - 320.0).clamp(260.0, 600.0);
         let height = count.clamp(1, 6) as f64 * 38.0 + 18.0;
         Rect {
-            position: WryLogicalPosition::new(150.0, self.config.bar_height()).into(),
+            position: WryLogicalPosition::new(150.0, self.bar_h()).into(),
             size: WryLogicalSize::new(width, height).into(),
         }
     }
@@ -455,11 +628,11 @@ impl BrowserApp {
         let scale = window.scale_factor();
         let size = window.inner_size().to_logical::<f64>(scale);
         let width = 344.0;
-        let height = (size.height - self.config.bar_height() - 24.0)
+        let height = (size.height - self.bar_h() - 24.0)
             .clamp(240.0, 420.0);
         let x = (size.width - width - 12.0).max(12.0);
         Rect {
-            position: WryLogicalPosition::new(x, self.config.bar_height() + 4.0).into(),
+            position: WryLogicalPosition::new(x, self.bar_h() + 4.0).into(),
             size: WryLogicalSize::new(width, height).into(),
         }
     }
@@ -701,6 +874,7 @@ impl BrowserApp {
     fn create_new_tab(&mut self, window: &Window, raw_url: &str) {
         self.hide_dropdown();
         self.close_menu();
+        self.close_spotlight();
         let (clean_url, stripped) = shield::sanitize_url(raw_url, &self.config);
         if stripped > 0 {
             self.blocked_counter.fetch_add(stripped, Ordering::Relaxed);
@@ -745,6 +919,7 @@ impl BrowserApp {
         }
         self.hide_dropdown();
         self.close_menu();
+        self.close_spotlight();
 
         for t in &mut self.tabs {
             if t.id == target_id {
@@ -853,6 +1028,15 @@ impl BrowserApp {
             None => return,
         };
         let was_active = self.active_tab_id == tab_id;
+        if let Some(tab) = self.tabs.get(idx) {
+            let url = tab.url.clone();
+            if !url.is_empty() {
+                self.closed_tabs.push(url);
+                if self.closed_tabs.len() > 20 {
+                    self.closed_tabs.remove(0);
+                }
+            }
+        }
         self.tabs.remove(idx);
 
         if was_active {
@@ -874,6 +1058,7 @@ impl BrowserApp {
     fn navigate_active(&mut self, window: &Window, raw_url: &str) {
         self.hide_dropdown();
         self.close_menu();
+        self.close_spotlight();
         let (clean_url, stripped) = shield::sanitize_url(raw_url, &self.config);
         if stripped > 0 {
             self.blocked_counter.fetch_add(stripped, Ordering::Relaxed);
@@ -928,6 +1113,7 @@ impl BrowserApp {
 
     fn resize_all(&mut self, window: &Window) {
         self.close_menu();
+        self.close_spotlight();
         self.toast_webview = None;
         self.download_webview = None;
         let s_rect = self.shell_rect(window);
@@ -1229,7 +1415,7 @@ impl BrowserApp {
                 self.sync_all_views();
             }
             "drag_window" => {
-                let _ = window.drag_window();
+                start_window_drag(window);
             }
             "window_control" => {
                 if let Some(act) = payload.action {
@@ -1513,75 +1699,271 @@ impl BrowserApp {
             }
             "hotkey" => {
                 if let Some(act) = payload.action {
-                    match act.as_str() {
-                        "new_tab" => self.create_new_tab(window, "onyx://home"),
-                        "close_tab" => self.close_tab(window, self.active_tab_id),
-                        "focus_url" => {
-                            if self.config.zen_mode {
-                                self.config.zen_mode = false;
-                                self.resize_all(window);
-                            }
-                            let _ = self
-                                .shell_webview
-                                .evaluate_script("if(window.__onyxFocusUrl) window.__onyxFocusUrl();");
-                        }
-                        "open_spotlight" => {
-                            let is_internal = self
-                                .tabs
-                                .iter()
-                                .find(|t| t.id == self.active_tab_id)
-                                .map(|t| t.url.starts_with("onyx://"))
-                                .unwrap_or(false);
-                            if is_internal {
-                                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
-                                    let _ = wv.evaluate_script(
-                                        "if(window.__onyxOpenSpotlight) window.__onyxOpenSpotlight();",
-                                    );
-                                }
-                            } else {
-                                if self.config.zen_mode {
-                                    self.config.zen_mode = false;
-                                    self.resize_all(window);
-                                }
-                                let _ = self.shell_webview.evaluate_script(
-                                    "if(window.__onyxFocusUrl) window.__onyxFocusUrl();",
-                                );
-                            }
-                        }
-                        "toggle_zen" => {
-                            self.config.zen_mode = !self.config.zen_mode;
-                            self.config.save();
-                            self.resize_all(window);
-                            self.sync_all_views();
-                        }
-                        "next_tab" => {
-                            if self.tabs.len() > 1 {
-                                if let Some(pos) =
-                                    self.tabs.iter().position(|t| t.id == self.active_tab_id)
-                                {
-                                    let next_id = self.tabs[(pos + 1) % self.tabs.len()].id;
-                                    self.switch_to_tab(window, next_id);
-                                }
-                            }
-                        }
-                        "cryo_all" => {
-                            let c = self.freeze_all_background_tabs();
-                            self.show_toast(window, &format!("Выгружено фоновых вкладок: {}", c));
-                        }
-                        "trim_ram" => {
-                            self.purge_and_trim_ram(window);
-                        }
-                        "open_settings" | "open_customize" => {
-                            self.navigate_active(window, "onyx://settings");
-                        }
-                        _ => {}
+                    self.run_hotkey(window, &act, payload.count);
+                }
+            }
+            "reload_hard" => {
+                let url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "onyx://home".to_string());
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    if !url.starts_with("onyx://") {
+                        let mut headers = wry::http::HeaderMap::new();
+                        headers.insert(
+                            wry::http::header::CACHE_CONTROL,
+                            wry::http::HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+                        );
+                        headers.insert(
+                            wry::http::header::PRAGMA,
+                            wry::http::HeaderValue::from_static("no-cache"),
+                        );
+                        let _ = wv.load_url_with_headers(&url, headers);
+                    } else {
+                        let _ = wv.evaluate_script("location.reload();");
                     }
                 }
+            }
+            "mouse_y" => {
+                if let Some(y) = payload.scroll_y {
+                    if self.config.zen_mode {
+                        if y <= 6.0 && !self.zen_peek {
+                            self.zen_peek = true;
+                            self.resize_all(window);
+                        } else if y > 110.0 && self.zen_peek {
+                            self.zen_peek = false;
+                            self.resize_all(window);
+                        }
+                    }
+                }
+            }
+            "spotlight_pick" => {
+                self.close_spotlight();
+                match payload.kind.as_deref().unwrap_or("") {
+                    "tab" => {
+                        if let Some(id) = payload.tab_id {
+                            self.switch_to_tab(window, id);
+                        }
+                    }
+                    "new_tab" => {
+                        self.create_new_tab(window, "onyx://home");
+                        self.focus_url_field();
+                    }
+                    _ => {
+                        if let Some(target) = payload.target.clone() {
+                            if !target.trim().is_empty() {
+                                self.navigate_active(window, &target);
+                            }
+                        }
+                    }
+                }
+            }
+            "spotlight_close" => {
+                self.close_spotlight();
             }
             _ => {}
         }
     }
 
+    fn focus_url_field(&self) {
+        let _ = self.shell_webview.evaluate_script(
+            "if(window.__onyxFocusUrl) window.__onyxFocusUrl();",
+        );
+    }
+
+    fn set_zoom(&mut self, percent: u32) {
+        let value = percent.clamp(50, 200);
+        self.config.default_zoom_percent = value;
+        self.config.save();
+        self.apply_zoom();
+        self.show_toast_quiet();
+    }
+
+    fn show_toast_quiet(&self) {}
+
+    fn zoom_step(&mut self, delta: i32) {
+        let current = self.config.default_zoom_percent as i32;
+        let next = (current + delta).clamp(50, 200) as u32;
+        self.set_zoom(next);
+    }
+
+    fn open_spotlight(&mut self, window: &Window) {
+        self.spotlight_webview = None;
+        self.hide_dropdown();
+        self.close_menu();
+        self.close_spotlight();
+        let dto = self.build_state_dto();
+        let data = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+        let html = ui::build_spotlight_html(&self.config, &data);
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let p = self.proxy.clone();
+        self.spotlight_webview = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(0.0, 0.0).into(),
+                size: WryLogicalSize::new(size.width, size.height).into(),
+            })
+            .with_transparent(true)
+            .with_html(html)
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .ok();
+    }
+
+    fn close_spotlight(&mut self) {
+        self.spotlight_webview = None;
+    }
+
+    fn toggle_spotlight(&mut self, window: &Window) {
+        if self.spotlight_webview.is_some() {
+            self.close_spotlight();
+        } else {
+            self.open_spotlight(window);
+        }
+    }
+
+    fn run_hotkey(&mut self, window: &Window, act: &str, count: Option<usize>) {
+        match act {
+            "new_tab" => {
+                self.create_new_tab(window, "onyx://home");
+                self.focus_url_field();
+            }
+            "close_tab" => {
+                self.close_tab(window, self.active_tab_id);
+            }
+            "reopen_tab" => {
+                if let Some(url) = self.closed_tabs.pop() {
+                    self.create_new_tab(window, &url);
+                }
+            }
+            "next_tab" | "prev_tab" => {
+                if self.tabs.len() > 1 {
+                    if let Some(pos) = self.tabs.iter().position(|t| t.id == self.active_tab_id) {
+                        let len = self.tabs.len();
+                        let next_pos = if act == "prev_tab" {
+                            (pos + len - 1) % len
+                        } else {
+                            (pos + 1) % len
+                        };
+                        let next_id = self.tabs[next_pos].id;
+                        self.switch_to_tab(window, next_id);
+                    }
+                }
+            }
+            "tab_index" => {
+                let index = count.unwrap_or(1);
+                if index >= 9 {
+                    if let Some(last) = self.tabs.last() {
+                        let id = last.id;
+                        self.switch_to_tab(window, id);
+                    }
+                } else if index >= 1 && index <= self.tabs.len() {
+                    let id = self.tabs[index - 1].id;
+                    self.switch_to_tab(window, id);
+                }
+            }
+            "focus_url" => {
+                if self.config.zen_mode && !self.zen_peek {
+                    self.zen_peek = true;
+                    self.resize_all(window);
+                }
+                self.focus_url_field();
+            }
+            "spotlight" => {
+                self.toggle_spotlight(window);
+            }
+            "escape" => {
+                self.close_spotlight();
+                self.hide_dropdown();
+                self.close_menu();
+                let _ = self.shell_webview.evaluate_script(
+                    "if(window.__onyxBlurUrl) window.__onyxBlurUrl();",
+                );
+            }
+            "reload" => {
+                let url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "onyx://home".to_string());
+                self.navigate_active(window, &url);
+            }
+            "reload_hard" => {
+                let url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "onyx://home".to_string());
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    if !url.starts_with("onyx://") {
+                        let mut headers = wry::http::HeaderMap::new();
+                        headers.insert(
+                            wry::http::header::CACHE_CONTROL,
+                            wry::http::HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+                        );
+                        headers.insert(
+                            wry::http::header::PRAGMA,
+                            wry::http::HeaderValue::from_static("no-cache"),
+                        );
+                        let _ = wv.load_url_with_headers(&url, headers);
+                    } else {
+                        let _ = wv.evaluate_script("location.reload();");
+                    }
+                }
+            }
+            "back" => {
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    let _ = wv.evaluate_script("window.history.back();");
+                }
+            }
+            "forward" => {
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    let _ = wv.evaluate_script("window.history.forward();");
+                }
+            }
+            "open_settings" | "open_customize" => {
+                self.navigate_active(window, "onyx://settings");
+            }
+            "open_history" => {
+                self.navigate_active(window, "onyx://history");
+            }
+            "open_extensions" => {
+                self.navigate_active(window, "onyx://extensions");
+            }
+            "open_downloads" => {
+                self.open_downloads_folder(window);
+            }
+            "toggle_zen" => {
+                self.config.zen_mode = !self.config.zen_mode;
+                self.zen_peek = false;
+                self.config.save();
+                self.resize_all(window);
+                self.sync_all_views();
+            }
+            "zoom_in" => self.zoom_step(10),
+            "zoom_out" => self.zoom_step(-10),
+            "zoom_reset" => self.set_zoom(100),
+            "zoom_set" => {
+                if let Some(value) = count {
+                    self.set_zoom(value as u32);
+                }
+            }
+            "cryo_all" => {
+                let c = self.freeze_all_background_tabs();
+                self.show_toast(window, &format!("Выгружено фоновых вкладок: {}", c));
+            }
+            "trim_ram" => {
+                self.purge_and_trim_ram(window);
+            }
+            _ => {}
+        }
+    }
     fn on_periodic_tick(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.last_tick) < Duration::from_secs(2) {
@@ -1655,6 +2037,7 @@ fn main() {
         .expect("Failed to create window");
 
     paint_window_black(&window);
+    install_frame_proc(&window);
     let mut app = BrowserApp::new(&window, proxy);
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
