@@ -1,10 +1,10 @@
 {
-  "version": "1.0.0",
-  "tag": "v1.0.0",
-  "download": "https://github.com/REDTY12/ONYX/releases/latest/download/onyx.exe",
-  "setup": "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Setup.exe",
-  "portable": "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Portable-x64.zip",
-  "force": false,
-  "notes": "Первый публичный релиз Onyx Browser.",
-  "published_at": "2026-11-28T00:00:00Z"
+    "version":  "1.0.1",
+    "tag":  "v1.0.1",
+    "download":  "https://github.com/REDTY12/ONYX/releases/latest/download/onyx.exe",
+    "setup":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Setup.exe",
+    "portable":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Portable-x64.zip",
+    "force":  false,
+    "notes":  "Dynamic Island, Split View, Quick Peek, изолированные пространства, Reader Mode, Auto-PiP и Panic Key. Живые часы на стартовой странице, иконки поисковиков без белой подложки.",
+    "published_at":  "2026-11-28T13:32:02Z"
 }

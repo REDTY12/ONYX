@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Force,
     [string]$Notes = "Плановое обновление Onyx."
 )
