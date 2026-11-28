@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod crypto;
 mod flags;
+mod import;
 mod memory;
 mod shield;
+mod single;
 mod ui;
 mod updater;
 
@@ -35,6 +38,7 @@ pub enum UserEvent {
     UpdateStatus {
         status: String,
     },
+    ExternalUrl(String),
     DownloadStarted {
         name: String,
     },
@@ -119,6 +123,8 @@ struct IpcPayload {
     kind: Option<String>,
     #[serde(default)]
     target: Option<String>,
+    #[serde(default)]
+    kinds: Option<String>,
     #[serde(default)]
     action: Option<String>,
     #[serde(default)]
@@ -212,6 +218,61 @@ struct OpenFileNameW {
 #[link(name = "comdlg32")]
 extern "system" {
     fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+}
+
+fn pick_file_dialog(display: &str, pattern: &str, title: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        const OFN_EXPLORER: u32 = 0x0008_0000;
+        const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+        const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+        const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+        let mut buffer = vec![0u16; 2048];
+        let filter_wide: Vec<u16> = format!("{}\0{}\0\0", display, pattern).encode_utf16().collect();
+        let title_wide: Vec<u16> = format!("{}\0", title).encode_utf16().collect();
+
+        let mut ofn = OpenFileNameW {
+            lStructSize: std::mem::size_of::<OpenFileNameW>() as u32,
+            hwndOwner: std::ptr::null_mut(),
+            hInstance: std::ptr::null_mut(),
+            lpstrFilter: filter_wide.as_ptr(),
+            lpstrCustomFilter: std::ptr::null_mut(),
+            nMaxCustFilter: 0,
+            nFilterIndex: 1,
+            lpstrFile: buffer.as_mut_ptr(),
+            nMaxFile: buffer.len() as u32,
+            lpstrFileTitle: std::ptr::null_mut(),
+            nMaxFileTitle: 0,
+            lpstrInitialDir: std::ptr::null(),
+            lpstrTitle: title_wide.as_ptr(),
+            Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            nFileOffset: 0,
+            nFileExtension: 0,
+            lpstrDefExt: std::ptr::null(),
+            lCustData: 0,
+            lpfnHook: std::ptr::null_mut(),
+            lpTemplateName: std::ptr::null(),
+            pvReserved: std::ptr::null_mut(),
+            dwReserved: 0,
+            FlagsEx: 0,
+        };
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        let end = buffer.iter().position(|&c| c == 0).unwrap_or(0);
+        if end == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buffer[..end]))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (display, pattern, title);
+        None
+    }
 }
 
 fn pick_wallpaper_dialog() -> Option<String> {
@@ -456,6 +517,92 @@ fn window_screen_bounds(window: &Window) -> Option<(i32, i32)> {
         let _ = window;
         None
     }
+}
+
+fn reg_add(key: &str, name: Option<&str>, value: &str) {
+    let mut command = Command::new("reg");
+    command.args(["add", key]);
+    match name {
+        Some(field) => {
+            command.args(["/v", field, "/t", "REG_SZ", "/d", value, "/f"]);
+        }
+        None => {
+            command.args(["/ve", "/t", "REG_SZ", "/d", value, "/f"]);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let _ = command.output();
+}
+
+fn register_default_browser() {
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let command = format!("\"{}\" \"%1\"", exe);
+    reg_add(
+        r"HKCU\Software\Classes\OnyxHTML",
+        None,
+        "Onyx HTML Document",
+    );
+    reg_add(
+        r"HKCU\Software\Classes\OnyxHTML\shell\open\command",
+        None,
+        &command,
+    );
+    reg_add(
+        r"HKCU\Software\Classes\OnyxURL",
+        None,
+        "Onyx URL Handler",
+    );
+    reg_add(
+        r"HKCU\Software\Classes\OnyxURL\shell\open\command",
+        None,
+        &command,
+    );
+    reg_add(
+        r"HKCU\Software\Onyx\Capabilities",
+        Some("ApplicationName"),
+        "Onyx",
+    );
+    reg_add(
+        r"HKCU\Software\Onyx\Capabilities",
+        Some("ApplicationDescription"),
+        "Onyx Browser",
+    );
+    reg_add(
+        r"HKCU\Software\Onyx\Capabilities",
+        Some("ApplicationIcon"),
+        &format!("{},0", exe),
+    );
+    reg_add(
+        r"HKCU\Software\Onyx\Capabilities\URLAssociations",
+        Some("http"),
+        "OnyxURL",
+    );
+    reg_add(
+        r"HKCU\Software\Onyx\Capabilities\URLAssociations",
+        Some("https"),
+        "OnyxURL",
+    );
+    for ext in [".html", ".htm", ".pdf", ".svg"] {
+        reg_add(
+            r"HKCU\Software\Onyx\Capabilities\FileAssociations",
+            Some(ext),
+            "OnyxHTML",
+        );
+    }
+    reg_add(
+        r"HKCU\Software\RegisteredApplications",
+        Some("Onyx"),
+        r"Software\Onyx\Capabilities",
+    );
+    let _ = Command::new("cmd")
+        .args(["/c", "start", "", "ms-settings:defaultapps"])
+        .spawn();
 }
 
 fn start_window_drag(window: &Window) {
@@ -1903,6 +2050,44 @@ impl BrowserApp {
             "intro_done" => {
                 self.intro_webview = None;
             }
+            "import_scan" => {
+                let sources = import::scan();
+                let json = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string());
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    let script = format!(
+                        "if(window.__onyxImportSources) window.__onyxImportSources({});",
+                        json
+                    );
+                    let _ = wv.evaluate_script(&script);
+                }
+            }
+            "import_run" => {
+                let source_id = payload.kind.clone().unwrap_or_default();
+                let kinds = payload.kinds.clone().unwrap_or_default();
+                let want_bookmarks = kinds.contains("bookmarks");
+                let want_history = kinds.contains("history");
+                let result = import::import_source(&mut self.config, &source_id, want_bookmarks, want_history);
+                self.sync_all_views();
+                self.show_toast(window, &result.message);
+            }
+            "import_bookmarks_html" => {
+                if let Some(path) = pick_file_dialog("HTML (*.html;*.htm)", "*.html;*.htm", "Импорт закладок") {
+                    let result = import::import_bookmarks_html(&mut self.config, std::path::Path::new(&path));
+                    self.sync_all_views();
+                    self.show_toast(window, &result.message);
+                }
+            }
+            "import_passwords_csv" => {
+                if let Some(path) = pick_file_dialog("CSV (*.csv)", "*.csv", "Импорт паролей") {
+                    let result = import::import_passwords_csv(&mut self.config, std::path::Path::new(&path));
+                    self.sync_all_views();
+                    self.show_toast(window, &result.message);
+                }
+            }
+            "set_default_browser" => {
+                register_default_browser();
+                self.show_toast(window, "Onyx зарегистрирован в Windows. Выберите его в открывшемся окне.");
+            }
             "translate_status" => {
                 match payload.action.as_deref().unwrap_or("") {
                     "started" => self.show_toast(window, "Перевод страницы..."),
@@ -2588,8 +2773,36 @@ impl BrowserApp {
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    let mut start_urls: Vec<String> = Vec::new();
+    for argument in arguments.iter().skip(1) {
+        if argument.starts_with("http://") || argument.starts_with("https://") {
+            start_urls.push(argument.clone());
+        }
+    }
+
+    if arguments.iter().any(|arg| arg == "--scan-import") {
+        let sources = import::scan();
+        let report = serde_json::to_string_pretty(&sources).unwrap_or_default();
+        let mut path = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        path.push("data");
+        let _ = std::fs::create_dir_all(&path);
+        path.push("import-scan.json");
+        let _ = std::fs::write(path, report);
+        std::process::exit(0);
+    }
+
+    if !single::acquire() {
+        let _ = single::forward(&start_urls.join("\n"));
+        std::process::exit(0);
+    }
+
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let pipe_proxy = proxy.clone();
+    single::spawn_server(move |text| {
+        let _ = pipe_proxy.send_event(UserEvent::ExternalUrl(text));
+    });
 
     let window = WindowBuilder::new()
         .with_title("Onyx")
@@ -2603,6 +2816,9 @@ fn main() {
     paint_window_black(&window);
     install_frame_proc(&window);
     let mut app = BrowserApp::new(&window, proxy);
+    for url in start_urls {
+        app.create_new_tab(&window, &url);
+    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
 
@@ -2628,6 +2844,14 @@ fn main() {
                 UserEvent::UpdateStatus { status } => {
                     app.update_status = status;
                     app.sync_all_views();
+                }
+                UserEvent::ExternalUrl(text) => {
+                    for line in text.lines() {
+                        let url = line.trim();
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            app.create_new_tab(&window, url);
+                        }
+                    }
                 }
                 UserEvent::ToastExpired(seq) => {
                     if seq == app.toast_seq {

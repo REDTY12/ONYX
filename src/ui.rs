@@ -38,6 +38,11 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Автоматический Picture-in-Picture при смене вкладки", "Automatic Picture-in-Picture on tab switch"),
     ("Режим чтения (Alt+R)", "Reader mode (Alt+R)"),
     ("Перевести страницу (Alt+T)", "Translate page (Alt+T)"),
+    ("Профиль и Синхронизация", "Profile and Sync"),
+    ("Импорт из другого браузера", "Import from another browser"),
+    ("Закладки и история", "Bookmarks and history"),
+    ("Браузер по умолчанию", "Default browser"),
+    ("Сделать Onyx браузером по умолчанию", "Make Onyx the default browser"),
     ("Персонализация", "Personalization"),
     ("Цвет акцента", "Accent color"),
     ("Название браузера", "Browser name"),
@@ -2844,6 +2849,10 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 1.8v2.2M15 1.8v2.2M9 20v2.2M15 20v2.2M20 9h2.2M20 15h2.2M1.8 9H4M1.8 15H4"/></svg>
                 <span>Производительность</span>
             </button>
+            <button class="nav-tab" data-sec="sec-profile">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>
+                <span>Профиль и Синхронизация</span>
+            </button>
             <button class="nav-tab" data-sec="sec-about">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.5"/></svg>
                 <span>О браузере</span>
@@ -3214,6 +3223,30 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
                             <input id="cfg-download-dir" class="input-text auto-save" style="width:240px;" type="text" />
                             <button class="btn" id="btn-open-dl-folder">Открыть</button>
                         </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="settings-section" id="sec-profile">
+                <h1 class="section-title">Профиль и Синхронизация</h1>
+                <div class="card-group lg-surface">
+                    <div class="setting-row">
+                        <span class="setting-label">Импорт из другого браузера</span>
+                        <select id="import-source" class="select-box" style="min-width:230px;">
+                            <option value="">Поиск профилей...</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <span class="setting-label">Закладки и история</span>
+                        <div style="display:flex; gap:8px;">
+                            <button class="btn" id="btn-import-source">Импортировать</button>
+                            <button class="btn" id="btn-import-html">bookmarks.html</button>
+                            <button class="btn" id="btn-import-csv">passwords.csv</button>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <span class="setting-label">Браузер по умолчанию</span>
+                        <button class="btn btn-primary" id="btn-default-browser">Сделать Onyx браузером по умолчанию</button>
                     </div>
                 </div>
             </section>
@@ -4070,6 +4103,46 @@ byId("btn-pick-wallpaper", function() {
     sendCmd({ cmd: "pick_wallpaper" });
 });
 
+byId("btn-import-source", function() {
+    const select = document.getElementById("import-source");
+    if (!select || !select.value) {
+        sendCmd({ cmd: "import_scan" });
+        return;
+    }
+    sendCmd({ cmd: "import_run", kind: select.value, kinds: "bookmarks,history" });
+});
+
+byId("btn-import-html", function() {
+    sendCmd({ cmd: "import_bookmarks_html" });
+});
+
+byId("btn-import-csv", function() {
+    sendCmd({ cmd: "import_passwords_csv" });
+});
+
+byId("btn-default-browser", function() {
+    sendCmd({ cmd: "set_default_browser" });
+});
+
+window.__onyxImportSources = function(list) {
+    const select = document.getElementById("import-source");
+    if (!select) return;
+    select.innerHTML = "";
+    if (!list || !list.length) {
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = "Профили не найдены";
+        select.appendChild(option);
+        return;
+    }
+    list.forEach(function(source) {
+        const option = document.createElement("option");
+        option.value = source.id;
+        option.textContent = source.name + " · закладки " + source.bookmarks + " · история " + source.history;
+        select.appendChild(option);
+    });
+};
+
 byId("btn-check-update", function() {
     const el = document.getElementById("about-status");
     if (el) el.textContent = "Проверка обновлений...";
@@ -4417,6 +4490,7 @@ function initPage() {
         if (PAGE_MODE === "extensions") {
             switchSettingsSection("sec-extensions");
         }
+        sendCmd({ cmd: "import_scan" });
     } else if (PAGE_MODE === "history") {
         if (wp) wp.style.display = "none";
         document.title = "Журнал";
