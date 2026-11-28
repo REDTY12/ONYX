@@ -519,6 +519,32 @@ fn window_screen_bounds(window: &Window) -> Option<(i32, i32)> {
     }
 }
 
+fn read_clipboard() -> Option<String> {
+    let mut command = Command::new("powershell");
+    command.args([
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        "Get-Clipboard -Raw",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
 fn reg_add(key: &str, name: Option<&str>, value: &str) {
     let mut command = Command::new("reg");
     command.args(["add", key]);
@@ -2049,6 +2075,29 @@ impl BrowserApp {
             }
             "intro_done" => {
                 self.intro_webview = None;
+            }
+            "drag_open" => {
+                let value = payload.url.clone().unwrap_or_default();
+                let kind = payload.kind.clone().unwrap_or_else(|| "url".to_string());
+                if !value.trim().is_empty() {
+                    if kind == "text" {
+                        let (clean, _) = shield::sanitize_url(&value, &self.config);
+                        self.create_new_tab(window, &clean);
+                    } else {
+                        self.create_new_tab(window, &value);
+                    }
+                }
+            }
+            "paste_go" => {
+                if let Some(text) = read_clipboard() {
+                    let (clean, stripped) = shield::sanitize_url(&text, &self.config);
+                    if stripped > 0 {
+                        self.blocked_counter.fetch_add(stripped, Ordering::Relaxed);
+                    }
+                    self.navigate_active(window, &clean);
+                } else {
+                    self.show_toast(window, "Буфер обмена пуст");
+                }
             }
             "import_scan" => {
                 let sources = import::scan();

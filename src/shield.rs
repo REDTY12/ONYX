@@ -994,6 +994,70 @@ pub fn build_site_init_script(
         return true;
     }};
 
+    let dragPayload = null;
+    let dragStartY = 0;
+    let dragFired = false;
+    let dragHint = null;
+
+    function showDragHint() {{
+        if (dragHint) return;
+        dragHint = document.createElement("div");
+        dragHint.setAttribute("style", "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:7px 16px;border-radius:999px;background:rgba(24,24,28,0.96);border:1px solid rgba(255,255,255,0.16);box-shadow:inset 0 1px 0.5px rgba(255,255,255,0.28),0 12px 28px -10px rgba(0,0,0,0.9);color:#F5F5F7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;font-size:12px;pointer-events:none;");
+        dragHint.textContent = "Отпустите, чтобы открыть в новой вкладке";
+        document.documentElement.appendChild(dragHint);
+    }}
+
+    function hideDragHint() {{
+        if (dragHint) {{
+            dragHint.remove();
+            dragHint = null;
+        }}
+    }}
+
+    document.addEventListener("mousedown", function(e) {{
+        if (e.button !== 0) return;
+        dragFired = false;
+        dragStartY = e.clientY;
+        dragPayload = null;
+        const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+        if (link && link.href && link.href.indexOf("javascript:") !== 0) {{
+            dragPayload = {{ kind: "url", value: link.href }};
+            return;
+        }}
+        const selection = window.getSelection ? window.getSelection().toString().trim() : "";
+        if (selection && selection.length <= 300) {{
+            dragPayload = {{ kind: "text", value: selection }};
+        }}
+    }}, true);
+
+    document.addEventListener("mousemove", function(e) {{
+        if (!dragPayload || dragFired) return;
+        if (!(e.buttons & 1)) {{
+            dragPayload = null;
+            hideDragHint();
+            return;
+        }}
+        if (e.clientY <= 26 && dragStartY - e.clientY > 18) {{
+            showDragHint();
+        }}
+        if (e.clientY <= 6 && dragStartY - e.clientY > 24) {{
+            dragFired = true;
+            const payload = dragPayload;
+            dragPayload = null;
+            hideDragHint();
+            postIpc({{ cmd: "drag_open", url: payload.value, kind: payload.kind }});
+        }}
+    }});
+
+    document.addEventListener("mouseup", function() {{
+        dragPayload = null;
+        hideDragHint();
+    }});
+
+    window.addEventListener("blur", function() {{
+        hideDragHint();
+    }});
+
     window.__onyxTranslateState = null;
 
     window.__onyxTranslatePage = function(target) {{
@@ -1002,7 +1066,71 @@ pub fn build_site_init_script(
                 window.__onyxTranslateState.forEach(function(pair) {{
                     try {{ pair.node.nodeValue = pair.original; }} catch (_) {{}}
                 }});
-                window.__onyxTranslateState = null;
+                let dragPayload = null;
+    let dragStartY = 0;
+    let dragFired = false;
+    let dragHint = null;
+
+    function showDragHint() {{
+        if (dragHint) return;
+        dragHint = document.createElement("div");
+        dragHint.setAttribute("style", "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:7px 16px;border-radius:999px;background:rgba(24,24,28,0.96);border:1px solid rgba(255,255,255,0.16);box-shadow:inset 0 1px 0.5px rgba(255,255,255,0.28),0 12px 28px -10px rgba(0,0,0,0.9);color:#F5F5F7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;font-size:12px;pointer-events:none;");
+        dragHint.textContent = "Отпустите, чтобы открыть в новой вкладке";
+        document.documentElement.appendChild(dragHint);
+    }}
+
+    function hideDragHint() {{
+        if (dragHint) {{
+            dragHint.remove();
+            dragHint = null;
+        }}
+    }}
+
+    document.addEventListener("mousedown", function(e) {{
+        if (e.button !== 0) return;
+        dragFired = false;
+        dragStartY = e.clientY;
+        dragPayload = null;
+        const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+        if (link && link.href && link.href.indexOf("javascript:") !== 0) {{
+            dragPayload = {{ kind: "url", value: link.href }};
+            return;
+        }}
+        const selection = window.getSelection ? window.getSelection().toString().trim() : "";
+        if (selection && selection.length <= 300) {{
+            dragPayload = {{ kind: "text", value: selection }};
+        }}
+    }}, true);
+
+    document.addEventListener("mousemove", function(e) {{
+        if (!dragPayload || dragFired) return;
+        if (!(e.buttons & 1)) {{
+            dragPayload = null;
+            hideDragHint();
+            return;
+        }}
+        if (e.clientY <= 26 && dragStartY - e.clientY > 18) {{
+            showDragHint();
+        }}
+        if (e.clientY <= 6 && dragStartY - e.clientY > 24) {{
+            dragFired = true;
+            const payload = dragPayload;
+            dragPayload = null;
+            hideDragHint();
+            postIpc({{ cmd: "drag_open", url: payload.value, kind: payload.kind }});
+        }}
+    }});
+
+    document.addEventListener("mouseup", function() {{
+        dragPayload = null;
+        hideDragHint();
+    }});
+
+    window.addEventListener("blur", function() {{
+        hideDragHint();
+    }});
+
+    window.__onyxTranslateState = null;
                 postIpc({{ cmd: "translate_status", action: "restored" }});
                 return;
             }}
@@ -1212,6 +1340,11 @@ pub fn build_site_init_script(
         if (e.key === "0" || e.code === "Numpad0") {{
             e.preventDefault();
             sendKey("zoom_reset");
+            return;
+        }}
+        if (e.shiftKey && k === "v") {{
+            e.preventDefault();
+            sendKey("paste_go");
             return;
         }}
         if (e.code === "Backslash") {{

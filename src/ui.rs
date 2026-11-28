@@ -39,6 +39,7 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Режим чтения (Alt+R)", "Reader mode (Alt+R)"),
     ("Перевести страницу (Alt+T)", "Translate page (Alt+T)"),
     ("Профиль и Синхронизация", "Profile and Sync"),
+    ("Вставить и перейти", "Paste and go"),
     ("Импорт из другого браузера", "Import from another browser"),
     ("Закладки и история", "Bookmarks and history"),
     ("Браузер по умолчанию", "Default browser"),
@@ -1616,6 +1617,9 @@ window.addEventListener("keydown", function(e) {
         } else if (e.key === "Tab") {
             e.preventDefault();
             sendCmd({ cmd: "hotkey", action: "next_tab" });
+        } else if (e.shiftKey && k === "v") {
+            e.preventDefault();
+            sendCmd({ cmd: "paste_go" });
         } else if (e.key === ",") {
             e.preventDefault();
             sendCmd({ cmd: "navigate", url: "onyx://settings" });
