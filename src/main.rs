@@ -648,6 +648,66 @@ fn start_window_drag(window: &Window) {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn LoadImageW(
+        instance: *mut std::ffi::c_void,
+        name: *const u16,
+        image_type: u32,
+        cx: i32,
+        cy: i32,
+        load: u32,
+    ) -> *mut std::ffi::c_void;
+}
+
+fn apply_window_icon(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        const ICON_BYTES: &[u8] = include_bytes!("../assets/logo.ico");
+        let mut icon_path = std::env::temp_dir();
+        icon_path.push("onyx-window-icon.ico");
+        if !icon_path.exists() {
+            let _ = fs::write(&icon_path, ICON_BYTES);
+        }
+        let wide_path: Vec<u16> = icon_path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        unsafe {
+            let big = LoadImageW(
+                std::ptr::null_mut(),
+                wide_path.as_ptr(),
+                1,
+                256,
+                256,
+                0x0000_0010,
+            );
+            let small = LoadImageW(
+                std::ptr::null_mut(),
+                wide_path.as_ptr(),
+                1,
+                32,
+                32,
+                0x0000_0010,
+            );
+            if !big.is_null() {
+                SendMessageW(hwnd, 0x0080, 1, big as isize);
+            }
+            if !small.is_null() {
+                SendMessageW(hwnd, 0x0080, 0, small as isize);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
 fn paint_window_black(window: &Window) {
     #[cfg(target_os = "windows")]
     {
@@ -2864,6 +2924,7 @@ fn main() {
         .build(&event_loop)
         .expect("Failed to create window");
 
+    apply_window_icon(&window);
     paint_window_black(&window);
     install_frame_proc(&window);
     let mut app = BrowserApp::new(&window, proxy);

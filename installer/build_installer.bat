@@ -12,5 +12,8 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b %ERRORLEVEL%
 )
 popd
+if exist "tools\iconize\target\release\iconize.exe" (
+    "tools\iconize\target\release\iconize.exe" "installer\target\release\Onyx-Setup.exe" "assets\logo.ico"
+)
 echo [ONYX] Installer ready: installer\target\release\Onyx-Setup.exe
 endlocal

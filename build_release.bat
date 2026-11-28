@@ -13,5 +13,10 @@ for /f "delims=" %%F in ('dir /b /s "target\release\build\WebView2Loader.dll" 2^
     copy /Y "%%F" "target\release\WebView2Loader.dll" >nul
     copy /Y "%%F" "WebView2Loader.dll" >nul
 )
+echo [ONYX] Applying application icon...
+cargo build --release --manifest-path "tools\iconize\Cargo.toml"
+if %ERRORLEVEL% EQU 0 (
+    "tools\iconize\target\release\iconize.exe" "target\release\onyx.exe" "assets\logo.ico"
+)
 echo [ONYX] Binary ready: target\release\onyx.exe
 endlocal

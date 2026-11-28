@@ -10,7 +10,7 @@ use std::process::Command;
 
 const ONYX_EXE: &[u8] = include_bytes!("../../target/release/onyx.exe");
 const WEBVIEW_LOADER: &[u8] = include_bytes!("../../target/release/WebView2Loader.dll");
-const APP_ICON: &[u8] = include_bytes!("../../assets/onyx.ico");
+const APP_ICON: &[u8] = include_bytes!("../../assets/logo.ico");
 
 const APP_NAME: &str = "Onyx";
 const APP_TITLE: &str = "Onyx Browser";
