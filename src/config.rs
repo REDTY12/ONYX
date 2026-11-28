@@ -45,6 +45,9 @@ pub struct AppConfig {
     pub show_tiles: bool,
     pub tiles_rows: u32,
     pub auto_update: bool,
+    pub auto_pip: bool,
+    pub workspace: usize,
+    pub space_sessions: Vec<Vec<String>>,
     pub pending_session: Vec<String>,
     pub glass_intensity: String,
     pub compact_tabs: bool,
@@ -118,6 +121,9 @@ impl Default for AppConfig {
             show_tiles: true,
             tiles_rows: 1,
             auto_update: true,
+            auto_pip: true,
+            workspace: 0,
+            space_sessions: vec![Vec::new(), Vec::new(), Vec::new()],
             pending_session: Vec::new(),
             glass_intensity: "standard".to_string(),
             compact_tabs: false,
@@ -252,9 +258,17 @@ impl AppConfig {
     }
 
     pub fn profile_dir() -> PathBuf {
+        Self::profile_dir_for(0)
+    }
+
+    pub fn profile_dir_for(workspace: usize) -> PathBuf {
         let mut p = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         p.push("data");
-        p.push("profile");
+        if workspace == 0 {
+            p.push("profile");
+        } else {
+            p.push(format!("profile_space{}", workspace));
+        }
         let _ = fs::create_dir_all(&p);
         p
     }

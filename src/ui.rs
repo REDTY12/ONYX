@@ -35,6 +35,8 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Проверить сейчас", "Check now"),
     ("Перезапустить и обновить", "Restart and update"),
     ("Проверка обновлений...", "Checking for updates..."),
+    ("Автоматический Picture-in-Picture при смене вкладки", "Automatic Picture-in-Picture on tab switch"),
+    ("Режим чтения (Alt+R)", "Reader mode (Alt+R)"),
     ("Персонализация", "Personalization"),
     ("Цвет акцента", "Accent color"),
     ("Название браузера", "Browser name"),
@@ -247,6 +249,141 @@ body[data-glass="standard"] .lg-surface {
 body[data-glass="deep"] .lg-surface {
     --lg-blur: blur(40px) saturate(220%) brightness(1.14);
 }
+#workspace-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: #0A84FF;
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.45), 0 0 10px rgba(10, 132, 255, 0.35);
+    margin: 0 10px 0 4px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#workspace-dot:hover {
+    transform: scale(1.12);
+}
+#island {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    margin: 0 8px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.4), 0 8px 22px -8px rgba(0, 0, 0, 0.9);
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: all 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#island.visible {
+    display: flex;
+    animation: islandIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#island.download {
+    max-width: 260px;
+}
+@keyframes islandIn {
+    from { opacity: 0; transform: scale(0.86); }
+    to { opacity: 1; transform: scale(1); }
+}
+.island-eq {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 12px;
+}
+.island-eq span {
+    width: 2px;
+    background: #F5F5F7;
+    border-radius: 2px;
+    animation: eq 0.9s ease-in-out infinite;
+}
+.island-eq span:nth-child(1) { height: 5px; animation-delay: 0s; }
+.island-eq span:nth-child(2) { height: 11px; animation-delay: 0.15s; }
+.island-eq span:nth-child(3) { height: 7px; animation-delay: 0.3s; }
+.island-eq span:nth-child(4) { height: 10px; animation-delay: 0.45s; }
+@keyframes eq {
+    0%, 100% { transform: scaleY(0.5); }
+    50% { transform: scaleY(1); }
+}
+.island-title {
+    font-size: 11.5px;
+    color: #F5F5F7;
+    max-width: 150px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.island-actions {
+    display: none;
+    align-items: center;
+    gap: 2px;
+}
+#island:hover .island-actions {
+    display: flex;
+}
+.island-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: #F5F5F7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.island-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+.island-btn svg {
+    width: 12px;
+    height: 12px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.6;
+}
+.island-download {
+    display: none;
+    align-items: center;
+    gap: 8px;
+}
+#island.download .island-download {
+    display: flex;
+}
+#island.download .island-eq,
+#island.download .island-title,
+#island.download .island-actions {
+    display: none;
+}
+.island-ring {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    border-top-color: #F5F5F7;
+    animation: ring 0.9s linear infinite;
+}
+#island.done .island-ring {
+    animation: none;
+    border-color: #30D158;
+}
+@keyframes ring {
+    to { transform: rotate(360deg); }
+}
+.island-dlname {
+    font-size: 11.5px;
+    color: #F5F5F7;
+    max-width: 170px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 #tab-strip {
     display: flex;
     align-items: center;
@@ -254,7 +391,142 @@ body[data-glass="deep"] .lg-surface {
     padding: 6px 10px 0 10px;
     overflow: hidden;
 }
-body.compact #tab-strip {
+body.compact #workspace-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: #0A84FF;
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.45), 0 0 10px rgba(10, 132, 255, 0.35);
+    margin: 0 10px 0 4px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#workspace-dot:hover {
+    transform: scale(1.12);
+}
+#island {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    margin: 0 8px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.4), 0 8px 22px -8px rgba(0, 0, 0, 0.9);
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: all 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#island.visible {
+    display: flex;
+    animation: islandIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#island.download {
+    max-width: 260px;
+}
+@keyframes islandIn {
+    from { opacity: 0; transform: scale(0.86); }
+    to { opacity: 1; transform: scale(1); }
+}
+.island-eq {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 12px;
+}
+.island-eq span {
+    width: 2px;
+    background: #F5F5F7;
+    border-radius: 2px;
+    animation: eq 0.9s ease-in-out infinite;
+}
+.island-eq span:nth-child(1) { height: 5px; animation-delay: 0s; }
+.island-eq span:nth-child(2) { height: 11px; animation-delay: 0.15s; }
+.island-eq span:nth-child(3) { height: 7px; animation-delay: 0.3s; }
+.island-eq span:nth-child(4) { height: 10px; animation-delay: 0.45s; }
+@keyframes eq {
+    0%, 100% { transform: scaleY(0.5); }
+    50% { transform: scaleY(1); }
+}
+.island-title {
+    font-size: 11.5px;
+    color: #F5F5F7;
+    max-width: 150px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.island-actions {
+    display: none;
+    align-items: center;
+    gap: 2px;
+}
+#island:hover .island-actions {
+    display: flex;
+}
+.island-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: #F5F5F7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.island-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+.island-btn svg {
+    width: 12px;
+    height: 12px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.6;
+}
+.island-download {
+    display: none;
+    align-items: center;
+    gap: 8px;
+}
+#island.download .island-download {
+    display: flex;
+}
+#island.download .island-eq,
+#island.download .island-title,
+#island.download .island-actions {
+    display: none;
+}
+.island-ring {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    border-top-color: #F5F5F7;
+    animation: ring 0.9s linear infinite;
+}
+#island.done .island-ring {
+    animation: none;
+    border-color: #30D158;
+}
+@keyframes ring {
+    to { transform: rotate(360deg); }
+}
+.island-dlname {
+    font-size: 11.5px;
+    color: #F5F5F7;
+    max-width: 170px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#tab-strip {
     height: 36px;
     padding-top: 4px;
 }
@@ -614,8 +886,23 @@ body.compact #nav-bar {
 <body data-glass="deep">
 <div id="shell">
     <div id="tab-strip">
+        <button id="workspace-dot" title="Пространство: Личное"></button>
         <div id="tabs-list"></div>
         <div id="tab-drag-spacer"></div>
+        <div id="island">
+            <div class="island-eq"><span></span><span></span><span></span><span></span></div>
+            <span class="island-title"></span>
+            <div class="island-actions">
+                <button class="island-btn" data-media="toggle" title="Пауза / Плей"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+                <button class="island-btn" data-media="mute" title="Выключить звук"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M17 9l4 6M21 9l-4 6"/></svg></button>
+                <button class="island-btn" data-media="goto" title="Перейти к вкладке"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+            </div>
+            <div class="island-download">
+                <span class="island-ring"></span>
+                <span class="island-dlname"></span>
+                <button class="island-btn" id="island-open-download" title="Открыть файл"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+        </div>
         <div id="window-controls">
             <button class="wc-btn" id="wc-min" title="Свернуть">
                 <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
@@ -648,6 +935,9 @@ body.compact #nav-bar {
             <div id="url-wrap" class="lg-surface">
                 <button class="url-inside-btn" id="btn-shield-info" title="Защита от трекеров">
                     <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </button>
+                <button class="url-inside-btn" id="btn-reader" title="Режим чтения (Alt+R)">
+                    <svg viewBox="0 0 24 24"><path d="M4 5h7a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H4z"/><path d="M20 5h-7a2 2 0 0 0-2 2v12a2 2 0 0 1 2-2h7z"/></svg>
                 </button>
                 <button class="url-inside-btn" id="btn-engine-cycle" title="Поисковая система">
                     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
@@ -823,7 +1113,66 @@ window.__onyxUpdateShell = function(state) {
 
     document.getElementById("btn-engine-cycle").title = "Поисковая система: " + getEngineName(CURRENT_CFG.search_engine);
     document.getElementById("btn-shield-info").title = "Заблокировано запросов: " + (state.blocked_count || 0);
+    renderIsland(state);
+    renderWorkspace(state.workspace || 0);
 };
+
+function renderWorkspace(index) {
+    const dot = document.getElementById("workspace-dot");
+    if (!dot) return;
+    const colors = ["#0A84FF", "#BF5AF2", "#64D2FF"];
+    const names = CURRENT_CFG.language === "en"
+        ? ["Personal", "Work", "Private"]
+        : ["Личное", "Работа", "Инкогнито+"];
+    const idx = Math.min(Math.max(index, 0), 2);
+    dot.style.background = colors[idx];
+    dot.style.boxShadow = "inset 0 1px 0.5px rgba(255,255,255,0.45), 0 0 10px " + colors[idx] + "66";
+    dot.title = (CURRENT_CFG.language === "en" ? "Space: " : "Пространство: ") + names[idx];
+}
+
+function renderIsland(state) {
+    const island = document.getElementById("island");
+    if (!island) return;
+    const playing = !!state.media_playing;
+    const downloading = !!state.download_active;
+    const done = !!state.download_done;
+    const titleEl = island.querySelector(".island-title");
+    if (playing && !downloading) {
+        island.classList.add("visible");
+        island.classList.remove("download", "done");
+        titleEl.textContent = state.media_title || "Воспроизведение";
+    } else if (downloading || done) {
+        island.classList.add("visible", "download");
+        island.classList.toggle("done", done && !downloading);
+        island.querySelector(".island-dlname").textContent = state.download_name || "Загрузка";
+    } else {
+        island.classList.remove("visible", "download", "done");
+        titleEl.textContent = "";
+    }
+}
+
+document.getElementById("btn-reader").addEventListener("click", function() {
+    sendCmd({ cmd: "hotkey", action: "reader_toggle" });
+});
+
+document.getElementById("workspace-dot").addEventListener("click", function() {
+    const next = ((STATE && STATE.workspace) ? STATE.workspace + 1 : 1) % 3;
+    sendCmd({ cmd: "workspace_switch", count: next });
+});
+
+document.querySelectorAll(".island-btn[data-media]").forEach(function(btn) {
+    btn.addEventListener("click", function(e) {
+        e.stopPropagation();
+        const action = btn.getAttribute("data-media");
+        if (action === "goto") sendCmd({ cmd: "island_goto" });
+        else sendCmd({ cmd: "island_media", action: action });
+    });
+});
+
+document.getElementById("island-open-download").addEventListener("click", function(e) {
+    e.stopPropagation();
+    sendCmd({ cmd: "island_open_download" });
+});
 
 window.__onyxFocusUrl = function() {
     const input = document.getElementById("url-input");
@@ -2324,6 +2673,10 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
                         <label class="switch"><input id="cfg-force-dark" class="auto-save" type="checkbox" /><span class="slider"></span></label>
                     </div>
                     <div class="setting-row">
+                        <span class="setting-label">Автоматический Picture-in-Picture при смене вкладки</span>
+                        <label class="switch"><input id="cfg-auto-pip" class="auto-save" type="checkbox" /><span class="slider"></span></label>
+                    </div>
+                    <div class="setting-row">
                         <span class="setting-label">Масштаб страниц по умолчанию</span>
                         <select id="cfg-zoom-pct" class="select-box auto-save">
                             <option value="90">90%</option>
@@ -3179,6 +3532,8 @@ function populateSettingsForm() {
     if (autoUpdate) autoUpdate.checked = CFG.auto_update !== false;
     renderUpdateStatus();
     wallpaperLabel();
+    const autoPip = document.getElementById("cfg-auto-pip");
+    if (autoPip) autoPip.checked = CFG.auto_pip !== false;
     document.getElementById("cfg-glass-intensity").value = CFG.glass_intensity || "deep";
     document.getElementById("cfg-compact-tabs").checked = !!CFG.compact_tabs;
     document.getElementById("cfg-zen-mode").checked = !!CFG.zen_mode;
@@ -3244,6 +3599,8 @@ function collectSettingsFromForm() {
     CFG.language = document.getElementById("cfg-language").value || "ru";
     const autoUpdate = document.getElementById("cfg-auto-update");
     if (autoUpdate) CFG.auto_update = autoUpdate.checked;
+    const autoPip = document.getElementById("cfg-auto-pip");
+    if (autoPip) CFG.auto_pip = autoPip.checked;
     CFG.glass_intensity = document.getElementById("cfg-glass-intensity").value;
     CFG.compact_tabs = document.getElementById("cfg-compact-tabs").checked;
     CFG.zen_mode = document.getElementById("cfg-zen-mode").checked;
@@ -4831,4 +5188,100 @@ query.focus();
         .replace("__LABELS__", &labels.to_string())
         .replace("__STATE__", state_json)
         .replace("__EMPTY__", &serde_json::to_string(empty).unwrap_or_else(|_| "\"\"".to_string()))
+}
+
+pub fn build_split_handle_html() -> String {
+    r####"<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; background: transparent; cursor: col-resize; overflow: hidden; }
+#bar { position: absolute; left: 2px; top: 0; bottom: 0; width: 2px; background: rgba(255, 255, 255, 0.10); transition: background 0.2s ease; }
+body:hover #bar { background: rgba(255, 255, 255, 0.28); }
+</style></head><body><div id="bar"></div><script>
+let dragging = false;
+function post(payload) {
+    try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(payload)); } catch (_) {}
+}
+document.body.addEventListener("mousedown", function(e) {
+    if (e.button !== 0) return;
+    dragging = true;
+    e.preventDefault();
+});
+window.addEventListener("mousemove", function(e) {
+    if (!dragging) return;
+    post({ cmd: "split_ratio", scroll_y: e.screenX });
+});
+window.addEventListener("mouseup", function() { dragging = false; });
+</script></body></html>"####.to_string()
+}
+
+pub fn build_peek_bar_html(url: &str, language: &str) -> String {
+    let en = language == "en";
+    let labels = serde_json::json!({
+        "open": if en { "Open as tab" } else { "Открыть вкладкой" },
+        "copy": if en { "Copy link" } else { "Скопировать ссылку" },
+        "close": if en { "Close" } else { "Закрыть" }
+    });
+    let html = r####"<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8"><style>
+* { margin: 0; padding: 0; box-sizing: border-box; user-select: none; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif; }
+html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; }
+#bar {
+    position: absolute; inset: 0;
+    background: linear-gradient(135deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03)), rgba(24, 24, 28, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: none;
+    border-radius: 16px 16px 0 0;
+    box-shadow: inset 0 1px 0.5px rgba(255,255,255,0.3), 0 -12px 30px -12px rgba(0,0,0,0.9);
+    display: flex; align-items: center; gap: 10px; padding: 0 14px;
+}
+#host { flex: 1; color: #86868B; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn {
+    width: 30px; height: 30px; border-radius: 9px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.05);
+    color: #F5F5F7; display: flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background 0.2s cubic-bezier(0.22,1,0.36,1);
+}
+.btn:hover { background: rgba(255,255,255,0.13); }
+.btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.5; }
+</style></head><body>
+<div id="bar">
+    <span id="host"></span>
+    <button class="btn" id="open" title="__OPEN__"><svg viewBox="0 0 24 24"><path d="M14 3h7v7"/><path d="M21 3l-9 9"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg></button>
+    <button class="btn" id="copy" title="__COPY__"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+    <button class="btn" id="close" title="__CLOSE__"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+</div>
+<script>
+const LABELS = __LABELS__;
+const URL_VALUE = __URL__;
+function post(payload) {
+    try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(payload)); } catch (_) {}
+}
+document.getElementById("host").textContent = URL_VALUE.replace(/^https?:\/\//, "");
+document.title = LABELS.open;
+document.getElementById("open").addEventListener("click", function() { post({ cmd: "peek_expand" }); });
+document.getElementById("copy").addEventListener("click", function() { post({ cmd: "peek_copy" }); });
+document.getElementById("close").addEventListener("click", function() { post({ cmd: "peek_close" }); });
+document.addEventListener("keydown", function(e) {
+    if (e.key === "Escape") post({ cmd: "peek_close" });
+});
+</script></body></html>"####;
+    html.replace("__LABELS__", &labels.to_string())
+        .replace("__URL__", &serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_string()))
+        .replace("__OPEN__", if en { "Open as tab" } else { "Открыть вкладкой" })
+        .replace("__COPY__", if en { "Copy link" } else { "Скопировать ссылку" })
+        .replace("__CLOSE__", if en { "Close" } else { "Закрыть" })
+}
+
+pub fn build_peek_backdrop_html() -> String {
+    r####"<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; background: rgba(0, 0, 0, 0.52); overflow: hidden; cursor: default; }
+</style></head><body><script>
+document.body.addEventListener("mousedown", function() {
+    try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: "peek_close" })); } catch (_) {}
+});
+</script></body></html>"####.to_string()
 }

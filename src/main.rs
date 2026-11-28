@@ -87,6 +87,13 @@ pub struct ShellStateDto {
     pub update_status: String,
     pub update_version: String,
     pub update_ready: bool,
+    pub media_title: String,
+    pub media_playing: bool,
+    pub download_name: String,
+    pub download_active: bool,
+    pub download_done: bool,
+    pub split_active: bool,
+    pub workspace: usize,
     pub blocked_count: usize,
     pub config: AppConfig,
 }
@@ -422,6 +429,35 @@ fn install_frame_proc(window: &Window) {
     }
 }
 
+fn window_screen_bounds(window: &Window) -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        let mut rect = WinRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return None;
+            }
+        }
+        let width = rect.right - rect.left;
+        if width <= 0 {
+            return None;
+        }
+        Some((rect.left, width))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 fn start_window_drag(window: &Window) {
     #[cfg(target_os = "windows")]
     {
@@ -490,6 +526,23 @@ struct BrowserApp {
     update_status: String,
     update_version: String,
     update_ready: bool,
+    media_tab: Option<u64>,
+    media_title: String,
+    media_playing: bool,
+    download_active: bool,
+    download_name: String,
+    download_done: bool,
+    split: Option<(u64, u64)>,
+    split_ratio: f64,
+    split_handle: Option<WebView>,
+    panic_tab: Option<u64>,
+    panic_prev: u64,
+    peek_content: Option<WebView>,
+    peek_backdrop: Option<WebView>,
+    peek_bar: Option<WebView>,
+    peek_url: String,
+    reader_tab: Option<u64>,
+    workspace: usize,
     dropdown_epoch: u64,
     tabs_epoch: u64,
     pending_dropdown: Option<serde_json::Value>,
@@ -507,7 +560,7 @@ impl BrowserApp {
         let remote_domains = Arc::new(AppConfig::load_remote_domains());
         flags::apply_environment_flags(&config);
 
-        let profile_path = AppConfig::profile_dir();
+        let profile_path = AppConfig::profile_dir_for(config.workspace);
         let mut web_context = WebContext::new(Some(profile_path));
 
         let scale = window.scale_factor();
@@ -532,6 +585,7 @@ impl BrowserApp {
         let wallpaper_url = load_wallpaper_data_url(&config.home_wallpaper);
         updater::cleanup_old();
         let pending_session = std::mem::take(&mut config.pending_session);
+        let workspace_index = config.workspace;
         let updater_proxy = proxy.clone();
 
         let mut app = Self {
@@ -555,6 +609,23 @@ impl BrowserApp {
             update_status: String::from("Проверка обновлений..."),
             update_version: String::new(),
             update_ready: false,
+            media_tab: None,
+            media_title: String::new(),
+            media_playing: false,
+            download_active: false,
+            download_name: String::new(),
+            download_done: false,
+            split: None,
+            split_ratio: 0.5,
+            split_handle: None,
+            panic_tab: None,
+            panic_prev: 0,
+            peek_content: None,
+            peek_backdrop: None,
+            peek_bar: None,
+            peek_url: String::new(),
+            reader_tab: None,
+            workspace: workspace_index,
             dropdown_epoch: 0,
             tabs_epoch: 0,
             pending_dropdown: None,
@@ -572,6 +643,17 @@ impl BrowserApp {
             for url in pending_session {
                 app.create_new_tab(window, &url);
                 opened = true;
+            }
+        }
+        if !opened {
+            let space = app.workspace;
+            if let Some(urls) = app.config.space_sessions.get(space).cloned() {
+                if !urls.is_empty() {
+                    for url in urls {
+                        app.create_new_tab(window, &url);
+                        opened = true;
+                    }
+                }
             }
         }
         if !opened && app.config.restore_session && !app.config.last_session_urls.is_empty() {
@@ -807,6 +889,13 @@ impl BrowserApp {
             update_status: self.update_status.clone(),
             update_version: self.update_version.clone(),
             update_ready: self.update_ready,
+            media_title: self.media_title.clone(),
+            media_playing: self.media_playing,
+            download_name: self.download_name.clone(),
+            download_active: self.download_active,
+            download_done: self.download_done,
+            split_active: self.split.is_some(),
+            workspace: self.workspace,
             blocked_count: self.blocked_counter.load(Ordering::Relaxed),
             config: self.config.clone(),
         }
@@ -999,16 +1088,7 @@ impl BrowserApp {
             }
         }
 
-        let rect = self.content_rect(window);
-        let off = self.offscreen_rect(window);
-        for (&id, wv) in &self.tab_webviews {
-            if id == target_id {
-                let _ = wv.set_bounds(rect);
-            } else {
-                let _ = wv.set_bounds(off);
-            }
-            let _ = wv.set_visible(true);
-        }
+        self.apply_layout(window);
 
         self.enforce_warm_pool_limit();
         self.sync_all_views();
@@ -1177,15 +1257,7 @@ impl BrowserApp {
             let _ = wv.set_visible(false);
         }
 
-        let c_rect = self.content_rect(window);
-        let off = self.offscreen_rect(window);
-        for (&id, wv) in &self.tab_webviews {
-            if id == self.active_tab_id {
-                let _ = wv.set_bounds(c_rect);
-            } else {
-                let _ = wv.set_bounds(off);
-            }
-        }
+        self.apply_layout(window);
     }
 
     fn sync_all_views(&mut self) {
@@ -1817,6 +1889,91 @@ impl BrowserApp {
             "spotlight_close" => {
                 self.close_spotlight();
             }
+            "media_state" => {
+                if let Some(id) = payload.tab_id {
+                    match payload.action.as_deref().unwrap_or("") {
+                        "playing" => {
+                            self.media_tab = Some(id);
+                            self.media_title = payload.title.clone().unwrap_or_default();
+                            self.media_playing = true;
+                        }
+                        _ => {
+                            if self.media_tab == Some(id) {
+                                self.media_playing = false;
+                                self.media_title.clear();
+                                self.media_tab = None;
+                            }
+                        }
+                    }
+                    self.sync_all_views();
+                }
+            }
+            "pane_focus" => {
+                if let Some(id) = payload.tab_id {
+                    if self.split.is_some() && self.tabs.iter().any(|t| t.id == id) {
+                        self.active_tab_id = id;
+                        self.sync_all_views();
+                    }
+                }
+            }
+            "peek" => {
+                if let Some(url) = payload.url {
+                    self.open_peek(window, &url);
+                }
+            }
+            "peek_close" => {
+                self.close_peek();
+            }
+            "peek_expand" => {
+                let url = self.peek_url.clone();
+                self.close_peek();
+                if !url.is_empty() {
+                    self.create_new_tab(window, &url);
+                }
+            }
+            "peek_copy" => {
+                let url = self.peek_url.clone();
+                if !url.is_empty() {
+                    let script = format!("Set-Clipboard -Value '{}'", url.replace('\'', "''"));
+                    let _ = Command::new("powershell")
+                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                        .spawn();
+                    self.show_toast(window, "Ссылка скопирована");
+                }
+            }
+            "split_ratio" => {
+                if let Some(screen_x) = payload.scroll_y {
+                    if let Some((left, width)) = window_screen_bounds(window) {
+                        let ratio = ((screen_x - left as f64) / width as f64).clamp(0.2, 0.8);
+                        self.split_ratio = ratio;
+                        self.apply_layout(window);
+                    }
+                }
+            }
+            "island_media" => {
+                if let Some(id) = self.media_tab {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        let action = payload.action.clone().unwrap_or_default();
+                        let script = format!(
+                            "if(window.__onyxMediaAction) window.__onyxMediaAction('{}');",
+                            action
+                        );
+                        let _ = wv.evaluate_script(&script);
+                    }
+                }
+            }
+            "island_goto" => {
+                if let Some(id) = self.media_tab {
+                    self.switch_to_tab(window, id);
+                }
+            }
+            "island_open_download" => {
+                self.open_downloads_folder(window);
+            }
+            "workspace_switch" => {
+                let idx = payload.count.unwrap_or(0);
+                self.switch_workspace(idx);
+            }
             "check_update" => {
                 self.update_status = String::from("Проверка обновлений...");
                 self.sync_all_views();
@@ -1978,6 +2135,7 @@ impl BrowserApp {
                 self.close_spotlight();
                 self.hide_dropdown();
                 self.close_menu();
+                self.close_peek();
                 let _ = self.shell_webview.evaluate_script(
                     "if(window.__onyxBlurUrl) window.__onyxBlurUrl();",
                 );
@@ -2044,6 +2202,20 @@ impl BrowserApp {
                 self.resize_all(window);
                 self.sync_all_views();
             }
+            "split_toggle" => {
+                self.toggle_split(window);
+            }
+            "reader_toggle" => {
+                self.toggle_reader();
+            }
+            "panic" => {
+                self.toggle_panic(window);
+            }
+            "workspace" => {
+                if let Some(value) = count {
+                    self.switch_workspace(value.saturating_sub(1));
+                }
+            }
             "zoom_in" => self.zoom_step(10),
             "zoom_out" => self.zoom_step(-10),
             "zoom_reset" => self.set_zoom(100),
@@ -2061,6 +2233,241 @@ impl BrowserApp {
             }
             _ => {}
         }
+    }
+    fn pane_rects(&self, window: &Window) -> (Rect, Rect, Rect) {
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let bar_h = self.bar_h();
+        let total_w = size.width.max(400.0);
+        let total_h = (size.height - bar_h).max(120.0);
+        let divider = 6.0;
+        let ratio = self.split_ratio.clamp(0.2, 0.8);
+        let left_w = ((total_w - divider) * ratio).max(120.0);
+        let right_w = (total_w - divider - left_w).max(120.0);
+        let left = Rect {
+            position: WryLogicalPosition::new(0.0, bar_h).into(),
+            size: WryLogicalSize::new(left_w, total_h).into(),
+        };
+        let divider_rect = Rect {
+            position: WryLogicalPosition::new(left_w, bar_h).into(),
+            size: WryLogicalSize::new(divider, total_h).into(),
+        };
+        let right = Rect {
+            position: WryLogicalPosition::new(left_w + divider, bar_h).into(),
+            size: WryLogicalSize::new(right_w, total_h).into(),
+        };
+        (left, divider_rect, right)
+    }
+
+    fn apply_layout(&mut self, window: &Window) {
+        let off = self.offscreen_rect(window);
+        if let Some((left_id, right_id)) = self.split {
+            let (left_rect, divider_rect, right_rect) = self.pane_rects(window);
+            if let Some(wv) = self.tab_webviews.get(&left_id) {
+                let _ = wv.set_bounds(left_rect);
+                let _ = wv.set_visible(true);
+            }
+            if let Some(wv) = self.tab_webviews.get(&right_id) {
+                let _ = wv.set_bounds(right_rect);
+                let _ = wv.set_visible(true);
+            }
+            for (&id, wv) in &self.tab_webviews {
+                if id != left_id && id != right_id {
+                    let _ = wv.set_bounds(off);
+                    let _ = wv.set_visible(true);
+                }
+            }
+            self.ensure_split_handle(window, divider_rect);
+        } else {
+            if let Some(handle) = &self.split_handle {
+                let _ = handle.set_visible(false);
+            }
+            let content = self.content_rect(window);
+            for (&id, wv) in &self.tab_webviews {
+                if id == self.active_tab_id {
+                    let _ = wv.set_bounds(content);
+                } else {
+                    let _ = wv.set_bounds(off);
+                }
+                let _ = wv.set_visible(true);
+            }
+        }
+    }
+
+    fn ensure_split_handle(&mut self, window: &Window, rect: Rect) {
+        if self.split_handle.is_none() {
+            let html = ui::build_split_handle_html();
+            let p = self.proxy.clone();
+            self.split_handle = WebViewBuilder::with_web_context(&mut self.web_context)
+                .with_bounds(rect)
+                .with_transparent(true)
+                .with_html(html)
+                .with_ipc_handler(move |req| {
+                    let _ = p.send_event(UserEvent::IpcMessage(req.body().to_string()));
+                })
+                .build_as_child(window)
+                .ok();
+        }
+        if let Some(handle) = &self.split_handle {
+            let _ = handle.set_bounds(rect);
+            let _ = handle.set_visible(true);
+        }
+    }
+
+    fn toggle_split(&mut self, window: &Window) {
+        if self.split.is_some() {
+            self.split = None;
+            if let Some(handle) = &self.split_handle {
+                let _ = handle.set_visible(false);
+            }
+            self.apply_layout(window);
+            self.sync_all_views();
+            return;
+        }
+        let left = self.active_tab_id;
+        let right = self
+            .tabs
+            .iter()
+            .find(|t| t.id != left)
+            .map(|t| t.id);
+        let right = match right {
+            Some(id) => id,
+            None => {
+                self.create_new_tab(window, "onyx://home");
+                self.active_tab_id
+            }
+        };
+        if right == left {
+            return;
+        }
+        self.split = Some((left, right));
+        self.split_ratio = 0.5;
+        self.active_tab_id = left;
+        self.apply_layout(window);
+        self.sync_all_views();
+    }
+
+    fn close_peek(&mut self) {
+        self.peek_content = None;
+        self.peek_bar = None;
+        self.peek_backdrop = None;
+        self.peek_url.clear();
+    }
+
+    fn open_peek(&mut self, window: &Window, url: &str) {
+        self.close_peek();
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let width = size.width * 0.82;
+        let height = size.height * 0.8;
+        let x = (size.width - width) / 2.0;
+        let y = (size.height - height) / 2.0;
+        let bar_h = 46.0;
+        let bar_rect = Rect {
+            position: WryLogicalPosition::new(x, y).into(),
+            size: WryLogicalSize::new(width, bar_h).into(),
+        };
+        let content_rect = Rect {
+            position: WryLogicalPosition::new(x, y + bar_h).into(),
+            size: WryLogicalSize::new(width, height - bar_h).into(),
+        };
+        let p_backdrop = self.proxy.clone();
+        let backdrop_html = ui::build_peek_backdrop_html();
+        self.peek_backdrop = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(0.0, 0.0).into(),
+                size: WryLogicalSize::new(size.width, size.height).into(),
+            })
+            .with_transparent(true)
+            .with_html(backdrop_html)
+            .with_ipc_handler(move |req| {
+                let _ = p_backdrop.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .ok();
+        let p_bar = self.proxy.clone();
+        let html = ui::build_peek_bar_html(url, &self.config.language);
+        self.peek_bar = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(bar_rect)
+            .with_transparent(true)
+            .with_html(html)
+            .with_ipc_handler(move |req| {
+                let _ = p_bar.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .ok();
+        let p_content = self.proxy.clone();
+        self.peek_content = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(content_rect)
+            .with_background_color((0, 0, 0, 255))
+            .with_ipc_handler(move |req| {
+                let _ = p_content.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .with_url(url)
+            .build_as_child(window)
+            .ok();
+        self.peek_url = url.to_string();
+    }
+
+    fn toggle_panic(&mut self, window: &Window) {
+        if let Some(panic_id) = self.panic_tab.take() {
+            for wv in self.tab_webviews.values() {
+                let _ = wv.evaluate_script("if(window.__onyxMuteAll) window.__onyxMuteAll(false);");
+            }
+            let prev = self.panic_prev;
+            self.tabs.retain(|t| t.id != panic_id);
+            if let Some(wv) = self.tab_webviews.remove(&panic_id) {
+                drop(wv);
+            }
+            if self.tabs.iter().any(|t| t.id == prev) {
+                self.active_tab_id = prev;
+            } else if let Some(first) = self.tabs.first() {
+                self.active_tab_id = first.id;
+            }
+            self.apply_layout(window);
+            self.sync_all_views();
+            return;
+        }
+        self.panic_prev = self.active_tab_id;
+        self.create_new_tab(window, "onyx://home");
+        let panic_id = self.active_tab_id;
+        self.panic_tab = Some(panic_id);
+        for (id, wv) in self.tab_webviews.iter() {
+            if *id == panic_id {
+                continue;
+            }
+            let _ = wv.evaluate_script("if(window.__onyxPauseAll) window.__onyxPauseAll(); if(window.__onyxMuteAll) window.__onyxMuteAll(true);");
+        }
+        self.media_playing = false;
+        self.media_title.clear();
+        self.apply_layout(window);
+        self.sync_all_views();
+    }
+
+    fn switch_workspace(&mut self, workspace: usize) {
+        if workspace > 2 || workspace == self.workspace {
+            return;
+        }
+        let current: Vec<String> = self.tabs.iter().map(|t| t.url.clone()).collect();
+        self.config.space_sessions[self.workspace] = current;
+        self.config.workspace = workspace;
+        self.config.save();
+        let exe = std::env::current_exe().unwrap_or_default();
+        let _ = Command::new(exe).spawn();
+        std::process::exit(0);
+    }
+
+    fn toggle_reader(&mut self) {
+        let id = self.active_tab_id;
+        let enable = self.reader_tab != Some(id);
+        if let Some(wv) = self.tab_webviews.get(&id) {
+            let script = format!(
+                "if(window.__onyxReaderToggle) window.__onyxReaderToggle({});",
+                if enable { "true" } else { "false" }
+            );
+            let _ = wv.evaluate_script(&script);
+        }
+        self.reader_tab = if enable { Some(id) } else { None };
     }
     fn on_periodic_tick(&mut self) {
         let now = Instant::now();
@@ -2169,14 +2576,24 @@ fn main() {
                     }
                 }
                 UserEvent::DownloadStarted { name } => {
+                    app.download_active = true;
+                    app.download_done = false;
+                    app.download_name = name.clone();
+                    app.sync_all_views();
                     app.show_toast(&window, &format!("Загрузка: {}", name));
                 }
                 UserEvent::DownloadDone { name, size } => {
+                    app.download_active = false;
+                    app.download_done = true;
+                    app.download_name = name.clone();
+                    app.sync_all_views();
                     app.show_download_popup(&window, &name, size);
                 }
                 UserEvent::DownloadExpired(seq) => {
                     if seq == app.download_seq {
                         app.download_webview = None;
+                        app.download_done = false;
+                        app.sync_all_views();
                     }
                 }
                 UserEvent::FiltersUpdated {

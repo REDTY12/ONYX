@@ -433,6 +433,7 @@ pub fn build_site_init_script(
     let ext_cookie_silence = if config.ext_cookie_silence { "true" } else { "false" };
     let ext_clean_copy = if config.ext_clean_copy { "true" } else { "false" };
     let smooth_scroll = if config.smooth_scrolling { "true" } else { "false" };
+    let auto_pip = if config.auto_pip { "true" } else { "false" };
 
     format!(
         r####"(function() {{
@@ -454,6 +455,7 @@ pub fn build_site_init_script(
     const EXT_COOKIE_SILENCE = {ext_cookie_silence};
     const EXT_CLEAN_COPY = {ext_clean_copy};
     const SMOOTH_SCROLL = {smooth_scroll};
+    const AUTO_PIP = {auto_pip};
 
     function postIpc(payload) {{
         try {{
@@ -817,6 +819,184 @@ pub fn build_site_init_script(
         postIpc(payload);
     }}
 
+    function mediaList() {{
+        try {{
+            return Array.from(document.querySelectorAll("video,audio"));
+        }} catch (_) {{
+            return [];
+        }}
+    }}
+
+    function mainMedia() {{
+        const list = mediaList();
+        for (let i = 0; i < list.length; i++) {{
+            const m = list[i];
+            if (!m.paused && !m.ended && m.readyState > 2) return m;
+        }}
+        return list.length ? list[0] : null;
+    }}
+
+    let lastMediaSignature = "";
+    function reportMedia() {{
+        const m = mainMedia();
+        const playing = !!(m && !m.paused && !m.ended);
+        const title = playing ? (document.title || location.hostname) : "";
+        const signature = (playing ? "1" : "0") + "|" + title;
+        if (signature !== lastMediaSignature) {{
+            lastMediaSignature = signature;
+            postIpc({{ cmd: "media_state", tab_id: TAB_ID, action: playing ? "playing" : "paused", title: title }});
+        }}
+    }}
+
+    window.__onyxMediaAction = function(action) {{
+        const m = mainMedia();
+        if (!m) return;
+        if (action === "toggle") {{
+            if (m.paused) m.play().catch(function() {{}});
+            else m.pause();
+        }} else if (action === "mute") {{
+            m.muted = !m.muted;
+        }} else if (action === "stop") {{
+            m.pause();
+        }}
+        setTimeout(reportMedia, 120);
+    }};
+
+    window.__onyxMuteAll = function(state) {{
+        mediaList().forEach(function(m) {{ m.muted = !!state; }});
+    }};
+
+    window.__onyxPauseAll = function() {{
+        mediaList().forEach(function(m) {{
+            try {{ m.pause(); }} catch (_) {{}}
+        }});
+    }};
+
+    try {{
+        document.addEventListener("play", reportMedia, true);
+        document.addEventListener("pause", reportMedia, true);
+        document.addEventListener("ended", reportMedia, true);
+        setInterval(reportMedia, 1600);
+        if (document.readyState !== "loading") reportMedia();
+        else window.addEventListener("DOMContentLoaded", reportMedia);
+    }} catch (_) {{}}
+
+    try {{
+        document.addEventListener("visibilitychange", function() {{
+            if (!document.hidden || !AUTO_PIP) return;
+            const m = mainMedia();
+            if (!m || m.paused) return;
+            if (document.pictureInPictureElement) return;
+            if (m.requestPictureInPicture) {{
+                m.requestPictureInPicture().catch(function() {{}});
+            }}
+        }});
+    }} catch (_) {{}}
+
+    try {{
+        document.addEventListener("click", function(e) {{
+            if (!e.shiftKey || e.button !== 0) return;
+            const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+            if (!link) return;
+            const href = link.href;
+            if (!href || href.indexOf("javascript:") === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            postIpc({{ cmd: "peek", url: href }});
+        }}, true);
+    }} catch (_) {{}}
+
+    try {{
+        document.addEventListener("mousedown", function() {{
+            postIpc({{ cmd: "pane_focus", tab_id: TAB_ID }});
+        }}, true);
+    }} catch (_) {{}}
+
+    window.__onyxReaderToggle = function(on) {{
+        const existing = document.getElementById("__onyx_reader");
+        if (!on) {{
+            if (existing) existing.remove();
+            return false;
+        }}
+        if (existing) return true;
+        function pickRoot() {{
+            const candidates = [
+                document.querySelector("article"),
+                document.querySelector("[role=main]"),
+                document.querySelector("main"),
+                document.body
+            ].filter(Boolean);
+            let best = document.body;
+            let bestScore = 0;
+            candidates.forEach(function(node) {{
+                const score = (node.innerText || "").length;
+                const links = node.querySelectorAll ? node.querySelectorAll("a").length : 0;
+                const value = score - links * 40;
+                if (value > bestScore) {{
+                    bestScore = value;
+                    best = node;
+                }}
+            }});
+            return best;
+        }}
+        const root = pickRoot();
+        const clone = root.cloneNode(true);
+        clone.querySelectorAll("script,style,nav,aside,header,footer,form,iframe,noscript,button,svg,video,audio").forEach(function(el) {{ el.remove(); }});
+        clone.querySelectorAll("[class],[id]").forEach(function(el) {{
+            const marker = ((el.className || "") + " " + (el.id || "")).toLowerCase();
+            if (/ad|promo|banner|subscribe|cookie|social|share|comment|related|sidebar|popup|modal/.test(marker)) el.remove();
+        }});
+        const text = (clone.innerText || "").trim();
+        const words = text.split(/\s+/).filter(Boolean).length;
+        const minutes = Math.max(1, Math.round(words / 200));
+        const overlay = document.createElement("div");
+        overlay.id = "__onyx_reader";
+        overlay.setAttribute("style", "position:fixed;inset:0;z-index:2147483646;background:#000000;overflow-y:auto;");
+        overlay.innerHTML =
+            '<div style="max-width:720px;margin:0 auto;padding:56px 28px 96px 28px;font-family:Georgia,\'Times New Roman\',serif;color:#E8E8EC;">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:28px;font-family:-apple-system,BlinkMacSystemFont,\'SF Pro Text\',sans-serif;">' +
+            '<span style="font-size:12px;color:#86868B;">Время чтения: ' + minutes + ' мин</span>' +
+            '<span style="display:flex;gap:8px;">' +
+            '<button id="__onyx_reader_minus" style="width:32px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#F5F5F7;cursor:pointer;">A-</button>' +
+            '<button id="__onyx_reader_plus" style="width:32px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#F5F5F7;cursor:pointer;">A+</button>' +
+            '<button id="__onyx_reader_close" style="height:28px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#F5F5F7;cursor:pointer;font-size:12px;">Выйти</button>' +
+            '</span></div>' +
+            '<div id="__onyx_reader_body" style="font-size:19px;line-height:1.75;"></div>' +
+            '</div>';
+        document.documentElement.appendChild(overlay);
+        const body = overlay.querySelector("#__onyx_reader_body");
+        Array.from(clone.childNodes).forEach(function(node) {{
+            body.appendChild(node);
+        }});
+        body.querySelectorAll("img").forEach(function(img) {{
+            img.style.maxWidth = "100%";
+            img.style.borderRadius = "14px";
+            img.style.margin = "18px 0";
+        }});
+        let size = 19;
+        const setSize = function() {{
+            body.style.fontSize = size + "px";
+        }};
+        overlay.querySelector("#__onyx_reader_minus").addEventListener("click", function() {{
+            size = Math.max(14, size - 1);
+            setSize();
+        }});
+        overlay.querySelector("#__onyx_reader_plus").addEventListener("click", function() {{
+            size = Math.min(28, size + 1);
+            setSize();
+        }});
+        overlay.querySelector("#__onyx_reader_close").addEventListener("click", function() {{
+            overlay.remove();
+        }});
+        document.documentElement.style.overflow = "hidden";
+        return true;
+    }};
+
+        const payload = {{ cmd: "hotkey", action: action }};
+        if (typeof count === "number") payload.count = count;
+        postIpc(payload);
+    }}
+
     window.addEventListener("keydown", function(e) {{
         const k = (e.key || "").toLowerCase();
 
@@ -855,6 +1035,21 @@ pub fn build_site_init_script(
                 sendKey("focus_url");
                 return;
             }}
+            if (k === "r") {{
+                e.preventDefault();
+                sendKey("reader_toggle");
+                return;
+            }}
+            if (e.key === "1" || e.key === "2" || e.key === "3") {{
+                e.preventDefault();
+                sendKey("workspace", parseInt(e.key, 10));
+                return;
+            }}
+            if (e.key === "`") {{
+                e.preventDefault();
+                sendKey("panic");
+                return;
+            }}
         }}
 
         if (!e.ctrlKey || e.altKey || e.metaKey) return;
@@ -887,6 +1082,16 @@ pub fn build_site_init_script(
         if (e.key === "0" || e.code === "Numpad0") {{
             e.preventDefault();
             sendKey("zoom_reset");
+            return;
+        }}
+        if (e.key === "\\") {{
+            e.preventDefault();
+            sendKey("split_toggle");
+            return;
+        }}
+        if (k === "x" && e.shiftKey) {{
+            e.preventDefault();
+            sendKey("panic");
             return;
         }}
         if (/^[1-9]$/.test(e.key)) {{
@@ -1024,5 +1229,6 @@ pub fn build_site_init_script(
         ext_cookie_silence = ext_cookie_silence,
         ext_clean_copy = ext_clean_copy,
         smooth_scroll = smooth_scroll,
+        auto_pip = auto_pip,
     )
 }
