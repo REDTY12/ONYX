@@ -1,0 +1,1714 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod flags;
+mod memory;
+mod shield;
+mod ui;
+
+use config::{AppConfig, CustomUserScript, FilterSubscription};
+use memory::MemoryController;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Window, WindowBuilder};
+use wry::dpi::{LogicalPosition as WryLogicalPosition, LogicalSize as WryLogicalSize};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
+
+#[derive(Debug, Clone)]
+pub enum UserEvent {
+    IpcMessage(String),
+    ToastExpired(u64),
+    DownloadStarted {
+        name: String,
+    },
+    DownloadDone {
+        name: String,
+        size: u64,
+    },
+    DownloadExpired(u64),
+    FiltersUpdated {
+        subscriptions: Vec<FilterSubscription>,
+        domains: Vec<String>,
+        total_rules: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TabTier {
+    Active,
+    Warm,
+    Cryo,
+}
+
+pub struct TabState {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub scroll_y: f64,
+    pub is_pinned: bool,
+    pub tier: TabTier,
+    pub last_active: Instant,
+    pub loading_since: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TabDto {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub tier: String,
+    pub idle_secs: u64,
+    pub is_pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ShellStateDto {
+    pub active_id: u64,
+    pub active_url: String,
+    pub tabs: Vec<TabDto>,
+    pub history: Vec<config::HistoryEntry>,
+    pub blocked_count: usize,
+    pub config: AppConfig,
+}
+
+#[derive(Debug, Deserialize)]
+struct IpcPayload {
+    cmd: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    tab_id: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    scroll_y: Option<f64>,
+    #[serde(default)]
+    count: Option<usize>,
+    #[serde(default)]
+    items: Option<serde_json::Value>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    config: Option<AppConfig>,
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn load_wallpaper_data_url(path: &str) -> String {
+    let clean = path.trim();
+    if clean.is_empty() {
+        return String::new();
+    }
+    let bytes = match fs::read(clean) {
+        Ok(b) => b,
+        Err(_) => return String::new(),
+    };
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+        return String::new();
+    }
+    let lower = clean.to_lowercase();
+    let mime = if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".bmp") {
+        "image/bmp"
+    } else {
+        "image/jpeg"
+    };
+    format!("data:{};base64,{}", mime, base64_encode(&bytes))
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[allow(non_snake_case)]
+struct OpenFileNameW {
+    lStructSize: u32,
+    hwndOwner: *mut std::ffi::c_void,
+    hInstance: *mut std::ffi::c_void,
+    lpstrFilter: *const u16,
+    lpstrCustomFilter: *mut u16,
+    nMaxCustFilter: u32,
+    nFilterIndex: u32,
+    lpstrFile: *mut u16,
+    nMaxFile: u32,
+    lpstrFileTitle: *mut u16,
+    nMaxFileTitle: u32,
+    lpstrInitialDir: *const u16,
+    lpstrTitle: *const u16,
+    Flags: u32,
+    nFileOffset: u16,
+    nFileExtension: u16,
+    lpstrDefExt: *const u16,
+    lCustData: isize,
+    lpfnHook: *mut std::ffi::c_void,
+    lpTemplateName: *const u16,
+    pvReserved: *mut std::ffi::c_void,
+    dwReserved: u32,
+    FlagsEx: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+}
+
+fn pick_wallpaper_dialog() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        const OFN_EXPLORER: u32 = 0x0008_0000;
+        const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+        const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+        const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+        let mut buffer = vec![0u16; 2048];
+        let filter: Vec<u16> =
+            "Изображения\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp\0Все файлы\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+        let title: Vec<u16> = "Выберите фон\0".encode_utf16().collect();
+
+        let mut ofn = OpenFileNameW {
+            lStructSize: std::mem::size_of::<OpenFileNameW>() as u32,
+            hwndOwner: std::ptr::null_mut(),
+            hInstance: std::ptr::null_mut(),
+            lpstrFilter: filter.as_ptr(),
+            lpstrCustomFilter: std::ptr::null_mut(),
+            nMaxCustFilter: 0,
+            nFilterIndex: 1,
+            lpstrFile: buffer.as_mut_ptr(),
+            nMaxFile: buffer.len() as u32,
+            lpstrFileTitle: std::ptr::null_mut(),
+            nMaxFileTitle: 0,
+            lpstrInitialDir: std::ptr::null(),
+            lpstrTitle: title.as_ptr(),
+            Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            nFileOffset: 0,
+            nFileExtension: 0,
+            lpstrDefExt: std::ptr::null(),
+            lCustData: 0,
+            lpfnHook: std::ptr::null_mut(),
+            lpTemplateName: std::ptr::null(),
+            pvReserved: std::ptr::null_mut(),
+            dwReserved: 0,
+            FlagsEx: 0,
+        };
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        let end = buffer.iter().position(|&c| c == 0).unwrap_or(0);
+        if end == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buffer[..end]))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateSolidBrush(color: u32) -> *mut std::ffi::c_void;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn SetClassLongPtrW(
+        hwnd: *mut std::ffi::c_void,
+        index: i32,
+        value: isize,
+    ) -> isize;
+    fn InvalidateRect(hwnd: *mut std::ffi::c_void, rect: *const std::ffi::c_void, erase: i32) -> i32;
+}
+
+fn paint_window_black(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        unsafe {
+            let brush = CreateSolidBrush(0x0000_0000);
+            SetClassLongPtrW(hwnd, -10, brush as isize);
+            InvalidateRect(hwnd, std::ptr::null(), 1);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
+fn internal_title_for(url: &str) -> String {    if url.starts_with("onyx://extensions") {
+        "Расширения".to_string()
+    } else if url.starts_with("onyx://history") {
+        "Журнал".to_string()
+    } else if url.starts_with("onyx://settings")
+        || url.starts_with("onyx://customize")
+        || url.starts_with("onyx://memory")
+    {
+        "Настройки".to_string()
+    } else {
+        "Новая вкладка".to_string()
+    }
+}
+
+struct BrowserApp {
+    config: AppConfig,
+    remote_domains: Arc<Vec<String>>,
+    web_context: WebContext,
+    shell_webview: WebView,
+    tab_webviews: HashMap<u64, WebView>,
+    tabs: Vec<TabState>,
+    active_tab_id: u64,
+    next_tab_id: u64,
+    dropdown_webview: Option<WebView>,
+    menu_webview: Option<WebView>,
+    toast_webview: Option<WebView>,
+    toast_seq: u64,
+    download_webview: Option<WebView>,
+    download_seq: u64,
+    dropdown_epoch: u64,
+    tabs_epoch: u64,
+    pending_dropdown: Option<serde_json::Value>,
+    wallpaper_url: String,
+    mem_ctrl: MemoryController,
+    blocked_counter: Arc<AtomicUsize>,
+    proxy: EventLoopProxy<UserEvent>,
+    last_tick: Instant,
+    last_auto_trim: Instant,
+}
+
+impl BrowserApp {
+    fn new(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Self {
+        let config = AppConfig::load();
+        let remote_domains = Arc::new(AppConfig::load_remote_domains());
+        flags::apply_environment_flags(&config);
+
+        let profile_path = AppConfig::profile_dir();
+        let mut web_context = WebContext::new(Some(profile_path));
+
+        let scale = window.scale_factor();
+        let win_size = window.inner_size().to_logical::<f64>(scale);
+        let bar_h = config.bar_height();
+
+        let shell_html = ui::build_shell_html(&config);
+        let p_clone = proxy.clone();
+        let shell_webview = WebViewBuilder::with_web_context(&mut web_context)
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(0.0, 0.0).into(),
+                size: WryLogicalSize::new(win_size.width.max(400.0), bar_h).into(),
+            })
+            .with_html(shell_html)
+            .with_ipc_handler(move |req| {
+                let _ = p_clone.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .expect("Failed to build shell webview");
+
+        let mem_ctrl = MemoryController::new();
+        let wallpaper_url = load_wallpaper_data_url(&config.home_wallpaper);
+
+        let mut app = Self {
+            config,
+            remote_domains,
+            web_context,
+            shell_webview,
+            tab_webviews: HashMap::new(),
+            tabs: Vec::new(),
+            active_tab_id: 1,
+            next_tab_id: 1,
+            dropdown_webview: None,
+            menu_webview: None,
+            toast_webview: None,
+            toast_seq: 0,
+            download_webview: None,
+            download_seq: 0,
+            dropdown_epoch: 0,
+            tabs_epoch: 0,
+            pending_dropdown: None,
+            wallpaper_url,
+            mem_ctrl,
+            blocked_counter: Arc::new(AtomicUsize::new(0)),
+            proxy,
+            last_tick: Instant::now(),
+            last_auto_trim: Instant::now(),
+        };
+
+        let mut opened = false;
+        if app.config.restore_session && !app.config.last_session_urls.is_empty() {
+            let urls = app.config.last_session_urls.clone();
+            for u in urls {
+                app.create_new_tab(window, &u);
+                opened = true;
+            }
+        }
+        if !opened {
+            if app.config.startup_mode == "custom"
+                && !app.config.custom_homepage.trim().is_empty()
+            {
+                let target = app.config.custom_homepage.clone();
+                app.create_new_tab(window, &target);
+            } else {
+                app.create_new_tab(window, "onyx://home");
+            }
+        }
+
+        app
+    }
+
+    fn save_session_state(&mut self) {
+        if self.config.restore_session {
+            self.config.last_session_urls = self.tabs.iter().map(|t| t.url.clone()).collect();
+            self.config.save();
+        }
+    }
+
+    fn content_rect(&self, window: &Window) -> Rect {
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let bar_h = self.config.bar_height();
+        let content_h = (size.height - bar_h).max(100.0);
+        Rect {
+            position: WryLogicalPosition::new(0.0, bar_h).into(),
+            size: WryLogicalSize::new(size.width.max(400.0), content_h).into(),
+        }
+    }
+
+    fn shell_rect(&self, window: &Window) -> Rect {
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let bar_h = self.config.bar_height();
+        Rect {
+            position: WryLogicalPosition::new(0.0, 0.0).into(),
+            size: WryLogicalSize::new(size.width.max(400.0), bar_h).into(),
+        }
+    }
+
+    fn dropdown_rect(&self, window: &Window, count: usize) -> Rect {
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let width = (size.width - 320.0).clamp(260.0, 600.0);
+        let height = count.clamp(1, 6) as f64 * 38.0 + 18.0;
+        Rect {
+            position: WryLogicalPosition::new(150.0, self.config.bar_height()).into(),
+            size: WryLogicalSize::new(width, height).into(),
+        }
+    }
+
+    fn hide_dropdown(&mut self) {
+        self.pending_dropdown = None;
+        if let Some(wv) = &self.dropdown_webview {
+            let _ = wv.set_visible(false);
+        }
+    }
+
+    fn menu_rect(&self, window: &Window) -> Rect {
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let width = 344.0;
+        let height = (size.height - self.config.bar_height() - 24.0)
+            .clamp(240.0, 420.0);
+        let x = (size.width - width - 12.0).max(12.0);
+        Rect {
+            position: WryLogicalPosition::new(x, self.config.bar_height() + 4.0).into(),
+            size: WryLogicalSize::new(width, height).into(),
+        }
+    }
+
+    fn close_menu(&mut self) {
+        self.menu_webview = None;
+    }
+
+    fn open_menu(&mut self, window: &Window) {
+        self.menu_webview = None;
+        let html = ui::build_menu_html(&self.config);
+        let p = self.proxy.clone();
+        let rect = self.menu_rect(window);
+        self.menu_webview = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(rect)
+            .with_transparent(true)
+            .with_html(html)
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .ok();
+    }
+
+    fn toggle_menu(&mut self, window: &Window) {
+        if self.menu_webview.is_some() {
+            self.close_menu();
+        } else {
+            self.open_menu(window);
+        }
+    }
+
+    fn apply_zoom(&mut self) {
+        let zoom = (self.config.default_zoom_percent.clamp(50, 200) as f64) / 100.0;
+        for wv in self.tab_webviews.values() {
+            let _ = wv.zoom(zoom);
+        }
+    }
+
+    fn show_dropdown(&mut self, window: &Window, count: usize, items: serde_json::Value) {
+        if count == 0 {
+            self.hide_dropdown();
+            return;
+        }
+        let count = count.clamp(1, 6);
+        let rebuild =
+            self.dropdown_webview.is_none() || self.dropdown_epoch < self.tabs_epoch;
+
+        if rebuild {
+            self.dropdown_webview = None;
+            let html = ui::build_dropdown_html();
+            let p = self.proxy.clone();
+            let rect = self.dropdown_rect(window, count);
+            let built = WebViewBuilder::with_web_context(&mut self.web_context)
+                .with_bounds(rect)
+                .with_transparent(true)
+                .with_html(html)
+                .with_ipc_handler(move |req| {
+                    let _ =
+                        p.send_event(UserEvent::IpcMessage(req.body().to_string()));
+                })
+                .build_as_child(window)
+                .ok();
+            self.dropdown_webview = built;
+            self.dropdown_epoch = self.tabs_epoch + 1;
+        }
+
+        self.pending_dropdown = Some(items.clone());
+
+        if let Some(wv) = &self.dropdown_webview {
+            let _ = wv.set_bounds(self.dropdown_rect(window, count));
+            let _ = wv.set_visible(true);
+            let script = format!(
+                "if(window.__onyxSetItems) window.__onyxSetItems({});",
+                items
+            );
+            let _ = wv.evaluate_script(&script);
+        }
+    }
+
+    fn offscreen_rect(&self, window: &Window) -> Rect {
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        Rect {
+            position: WryLogicalPosition::new(-20000.0, 0.0).into(),
+            size: WryLogicalSize::new(size.width.max(400.0), 400.0).into(),
+        }
+    }
+
+    fn build_state_dto(&self) -> ShellStateDto {
+        let now = Instant::now();
+        let active_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| "onyx://home".to_string());
+
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| TabDto {
+                id: t.id,
+                title: t.title.clone(),
+                url: t.url.clone(),
+                tier: match t.tier {
+                    TabTier::Active => "Active".to_string(),
+                    TabTier::Warm => "Warm".to_string(),
+                    TabTier::Cryo => "Cryo".to_string(),
+                },
+                idle_secs: now.duration_since(t.last_active).as_secs(),
+                is_pinned: t.is_pinned,
+            })
+            .collect();
+
+        ShellStateDto {
+            active_id: self.active_tab_id,
+            active_url,
+            tabs,
+            history: self.config.history_for_ui(),
+            blocked_count: self.blocked_counter.load(Ordering::Relaxed),
+            config: self.config.clone(),
+        }
+    }
+
+    fn spawn_tab_webview(
+        &mut self,
+        window: &Window,
+        tab_id: u64,
+        target_url: &str,
+        scroll_y: f64,
+    ) -> Option<WebView> {
+        let rect = self.content_rect(window);
+        let init_script = shield::build_site_init_script(
+            &self.config,
+            &self.remote_domains,
+            tab_id,
+            scroll_y,
+        );
+        let p_ipc = self.proxy.clone();
+        let custom_blocked = self.config.custom_blocked_domains.clone();
+        let remote_blocked = self.remote_domains.clone();
+        let blocked_cnt = self.blocked_counter.clone();
+
+        let internal_html = if target_url.starts_with("onyx://") {
+            let dto = self.build_state_dto();
+            let state_json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+            Some(ui::build_internal_page_html(
+                target_url,
+                &self.config,
+                &state_json,
+            ))
+        } else {
+            None
+        };
+
+        let ua_override = self.config.resolved_user_agent();
+
+        let download_dir = self.config.download_directory.clone();
+        let proxy_started = self.proxy.clone();
+        let proxy_done = self.proxy.clone();
+
+        let mut builder = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(rect)
+            .with_background_color((0, 0, 0, 255))
+            .with_initialization_script(&init_script)
+            .with_ipc_handler(move |req| {
+                let _ = p_ipc.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .with_download_started_handler(move |url: String, path: &mut PathBuf| {
+                let dir = if download_dir.trim().is_empty() {
+                    AppConfig::default_downloads_dir()
+                } else {
+                    download_dir.clone()
+                };
+                let _ = fs::create_dir_all(&dir);
+                let raw_name = url
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("download")
+                    .split('?')
+                    .next()
+                    .unwrap_or("download")
+                    .to_string();
+                let name = if raw_name.is_empty() {
+                    "download".to_string()
+                } else {
+                    raw_name
+                };
+                let mut target = PathBuf::from(&dir);
+                target.push(&name);
+                *path = target;
+                let _ = proxy_started.send_event(UserEvent::DownloadStarted {
+                    name: name.clone(),
+                });
+                true
+            })
+            .with_download_completed_handler(move |_url: String, path: Option<PathBuf>, ok: bool| {
+                if !ok {
+                    return;
+                }
+                if let Some(p) = path {
+                    let name = p
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "download".to_string());
+                    let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    let _ = proxy_done.send_event(UserEvent::DownloadDone { name, size });
+                }
+            })
+            .with_navigation_handler(move |nav_url: String| {
+                if shield::should_block_url(&nav_url, &custom_blocked, &remote_blocked) {
+                    blocked_cnt.fetch_add(1, Ordering::Relaxed);
+                    false
+                } else {
+                    true
+                }
+            });
+
+        if let Some(ua) = ua_override {
+            builder = builder.with_user_agent(&ua);
+        }
+
+        if let Some(html) = internal_html {
+            builder = builder.with_html(html);
+        } else {
+            builder = builder.with_url(target_url);
+        }
+
+        let built = builder.build_as_child(window).ok();
+        if let Some(wv) = &built {
+            let zoom = (self.config.default_zoom_percent.clamp(50, 200) as f64) / 100.0;
+            let _ = wv.zoom(zoom);
+            self.tabs_epoch = self.tabs_epoch.wrapping_add(1);
+        }
+        built
+    }
+
+    fn create_new_tab(&mut self, window: &Window, raw_url: &str) {
+        self.hide_dropdown();
+        self.close_menu();
+        let (clean_url, stripped) = shield::sanitize_url(raw_url, &self.config);
+        if stripped > 0 {
+            self.blocked_counter.fetch_add(stripped, Ordering::Relaxed);
+        }
+
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+
+        let title = if clean_url.starts_with("onyx://") {
+            internal_title_for(&clean_url)
+        } else {
+            clean_url.clone()
+        };
+
+        let tab = TabState {
+            id,
+            title,
+            url: clean_url.clone(),
+            scroll_y: 0.0,
+            is_pinned: false,
+            tier: TabTier::Active,
+            last_active: Instant::now(),
+            loading_since: if clean_url.starts_with("onyx://") {
+                None
+            } else {
+                Some(Instant::now())
+            },
+        };
+        self.tabs.push(tab);
+
+        if let Some(wv) = self.spawn_tab_webview(window, id, &clean_url, 0.0) {
+            self.tab_webviews.insert(id, wv);
+        }
+
+        self.switch_to_tab(window, id);
+        self.save_session_state();
+    }
+
+    fn switch_to_tab(&mut self, window: &Window, target_id: u64) {
+        if !self.tabs.iter().any(|t| t.id == target_id) {
+            return;
+        }
+        self.hide_dropdown();
+        self.close_menu();
+
+        for t in &mut self.tabs {
+            if t.id == target_id {
+                t.tier = TabTier::Active;
+                t.last_active = Instant::now();
+            } else if t.tier == TabTier::Active {
+                t.tier = TabTier::Warm;
+                t.last_active = Instant::now();
+            }
+        }
+        self.active_tab_id = target_id;
+
+        if !self.tab_webviews.contains_key(&target_id) {
+            let (url, scroll_y) = self
+                .tabs
+                .iter()
+                .find(|t| t.id == target_id)
+                .map(|t| (t.url.clone(), t.scroll_y))
+                .unwrap_or_else(|| ("onyx://home".to_string(), 0.0));
+
+            if let Some(wv) = self.spawn_tab_webview(window, target_id, &url, scroll_y) {
+                self.tab_webviews.insert(target_id, wv);
+            }
+        }
+
+        let rect = self.content_rect(window);
+        let off = self.offscreen_rect(window);
+        for (&id, wv) in &self.tab_webviews {
+            if id == target_id {
+                let _ = wv.set_bounds(rect);
+            } else {
+                let _ = wv.set_bounds(off);
+            }
+            let _ = wv.set_visible(true);
+        }
+
+        self.enforce_warm_pool_limit();
+        self.sync_all_views();
+    }
+
+    fn enforce_warm_pool_limit(&mut self) {
+        let limit = self.config.warm_pool_limit;
+        let mut warm_tabs: Vec<(u64, Instant)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.tier == TabTier::Warm && !t.is_pinned)
+            .map(|t| (t.id, t.last_active))
+            .collect();
+
+        warm_tabs.sort_by_key(|&(_, ts)| ts);
+
+        while warm_tabs.len() > limit {
+            let (oldest_id, _) = warm_tabs.remove(0);
+            self.freeze_tab(oldest_id);
+        }
+    }
+
+    fn freeze_tab(&mut self, tab_id: u64) {
+        if tab_id == self.active_tab_id {
+            return;
+        }
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.tier = TabTier::Cryo;
+        }
+        if let Some(wv) = self.tab_webviews.remove(&tab_id) {
+            drop(wv);
+        }
+        self.sync_all_views();
+    }
+
+    fn freeze_all_background_tabs(&mut self) -> usize {
+        let bg_ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != self.active_tab_id && t.tier != TabTier::Cryo)
+            .map(|t| t.id)
+            .collect();
+
+        let count = bg_ids.len();
+        for id in bg_ids {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                t.tier = TabTier::Cryo;
+            }
+            if let Some(wv) = self.tab_webviews.remove(&id) {
+                drop(wv);
+            }
+        }
+        self.sync_all_views();
+        count
+    }
+
+    fn close_tab(&mut self, window: &Window, tab_id: u64) {
+        if self.config.isolate_tab_storage {
+            if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                let _ = wv.evaluate_script(
+                    "try { localStorage.clear(); sessionStorage.clear(); } catch(_) {}",
+                );
+            }
+        }
+        if self.tabs.len() <= 1 {
+            self.navigate_active(window, "onyx://home");
+            return;
+        }
+        let idx = match self.tabs.iter().position(|t| t.id == tab_id) {
+            Some(i) => i,
+            None => return,
+        };
+        let was_active = self.active_tab_id == tab_id;
+        self.tabs.remove(idx);
+
+        if was_active {
+            let next_idx = idx.min(self.tabs.len() - 1);
+            let next_id = self.tabs[next_idx].id;
+            self.switch_to_tab(window, next_id);
+        }
+
+        if let Some(wv) = self.tab_webviews.remove(&tab_id) {
+            drop(wv);
+        }
+
+        if !was_active {
+            self.sync_all_views();
+        }
+        self.save_session_state();
+    }
+
+    fn navigate_active(&mut self, window: &Window, raw_url: &str) {
+        self.hide_dropdown();
+        self.close_menu();
+        let (clean_url, stripped) = shield::sanitize_url(raw_url, &self.config);
+        if stripped > 0 {
+            self.blocked_counter.fetch_add(stripped, Ordering::Relaxed);
+        }
+
+        let active_id = self.active_tab_id;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == active_id) {
+            t.url = clean_url.clone();
+            t.scroll_y = 0.0;
+            t.last_active = Instant::now();
+            t.loading_since = if clean_url.starts_with("onyx://") {
+                None
+            } else {
+                Some(Instant::now())
+            };
+            if clean_url.starts_with("onyx://") {
+                t.title = internal_title_for(&clean_url);
+            } else {
+                t.title = clean_url.clone();
+            }
+        }
+
+        let is_internal = clean_url.starts_with("onyx://");
+
+        if let Some(wv) = self.tab_webviews.get(&active_id) {
+            if is_internal {
+                let dto = self.build_state_dto();
+                let state_json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+                let html = ui::build_internal_page_html(
+                    &clean_url,
+                    &self.config,
+                    &state_json,
+                );
+                let _ = wv.load_html(&html);
+            } else {
+                let _ = wv.load_url(&clean_url);
+            }
+            let _ = wv.set_visible(true);
+            let _ = wv.set_bounds(self.content_rect(window));
+            self.sync_all_views();
+            self.save_session_state();
+            return;
+        }
+
+        if let Some(new_wv) = self.spawn_tab_webview(window, active_id, &clean_url, 0.0) {
+            let _ = new_wv.set_visible(true);
+            self.tab_webviews.insert(active_id, new_wv);
+        }
+        self.sync_all_views();
+        self.save_session_state();
+    }
+
+    fn resize_all(&mut self, window: &Window) {
+        self.close_menu();
+        self.toast_webview = None;
+        self.download_webview = None;
+        let s_rect = self.shell_rect(window);
+        let _ = self.shell_webview.set_bounds(s_rect);
+
+        if let Some(wv) = &self.dropdown_webview {
+            let _ = wv.set_visible(false);
+        }
+
+        let c_rect = self.content_rect(window);
+        let off = self.offscreen_rect(window);
+        for (&id, wv) in &self.tab_webviews {
+            if id == self.active_tab_id {
+                let _ = wv.set_bounds(c_rect);
+            } else {
+                let _ = wv.set_bounds(off);
+            }
+        }
+    }
+
+    fn sync_all_views(&mut self) {
+        let dto = self.build_state_dto();
+        if let Ok(json) = serde_json::to_string(&dto) {
+            let script = format!(
+                "if(window.__onyxUpdateShell) window.__onyxUpdateShell({});",
+                json
+            );
+            let _ = self.shell_webview.evaluate_script(&script);
+
+            if let Some(active_tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                if active_tab.url.starts_with("onyx://") {
+                    if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                        let int_script = format!(
+                            "if(window.__onyxUpdateInternal) window.__onyxUpdateInternal({});",
+                            json
+                        );
+                        let _ = wv.evaluate_script(&int_script);
+                    }
+                }
+            }
+        }
+    }
+
+    fn show_toast(&mut self, window: &Window, msg: &str) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.toast_webview = None;
+
+        let html = ui::build_toast_html(msg);
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let width = 420.0_f64.min((size.width - 32.0).max(200.0));
+        let height = 76.0;
+        let x = (size.width - width - 16.0).max(8.0);
+        let y = (size.height - height - 16.0).max(8.0);
+
+        self.toast_webview = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(x, y).into(),
+                size: WryLogicalSize::new(width, height).into(),
+            })
+            .with_transparent(true)
+            .with_focused(false)
+            .with_html(html)
+            .build_as_child(window)
+            .ok();
+
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2500));
+            let _ = proxy.send_event(UserEvent::ToastExpired(seq));
+        });
+    }
+
+    fn show_download_popup(&mut self, window: &Window, name: &str, size: u64) {
+        self.download_seq = self.download_seq.wrapping_add(1);
+        let seq = self.download_seq;
+        self.download_webview = None;
+
+        let size_text = if size >= 1024 * 1024 {
+            format!("{:.1} МБ", size as f64 / (1024.0 * 1024.0))
+        } else if size >= 1024 {
+            format!("{:.1} КБ", size as f64 / 1024.0)
+        } else {
+            format!("{} Б", size)
+        };
+
+        let html = ui::build_download_html(name, &size_text);
+        let scale = window.scale_factor();
+        let win = window.inner_size().to_logical::<f64>(scale);
+        let width = 400.0_f64.min((win.width - 32.0).max(220.0));
+        let height = 132.0;
+        let x = (win.width - width - 16.0).max(8.0);
+        let y = (win.height - height - 16.0).max(8.0);
+
+        let p = self.proxy.clone();
+        self.download_webview = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(x, y).into(),
+                size: WryLogicalSize::new(width, height).into(),
+            })
+            .with_transparent(true)
+            .with_focused(false)
+            .with_html(html)
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .ok();
+
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(8000));
+            let _ = proxy.send_event(UserEvent::DownloadExpired(seq));
+        });
+    }
+
+    fn purge_and_trim_ram(&mut self, window: &Window) {        let frozen = self.freeze_all_background_tabs();
+        let (freed_mb, after_mb) = self.mem_ctrl.trim_working_set();
+        self.sync_all_views();
+        let msg = format!(
+            "Выгружено вкладок: {} · Освобождено {:.1} МБ (ОЗУ: {:.1} МБ)",
+            frozen, freed_mb, after_mb
+        );
+        self.show_toast(window, &msg);
+    }
+
+    fn open_downloads_folder(&mut self, window: &Window) {
+        let dir = if self.config.download_directory.trim().is_empty() {
+            AppConfig::default_downloads_dir()
+        } else {
+            self.config.download_directory.clone()
+        };
+        let _ = fs::create_dir_all(&dir);
+        let _ = Command::new("explorer.exe").arg(&dir).spawn();
+        self.show_toast(window, "Открыта папка загрузок");
+    }
+
+    fn clear_browsing_data(&mut self, window: &Window) {
+        let clear_js = "try { localStorage.clear(); sessionStorage.clear(); document.cookie.split(';').forEach(function(c){ document.cookie = c.replace(/^ +/, '').replace(/=.*/, '=;expires=' + new Date(0).toUTCString() + ';path=/'); }); } catch(_) {}";
+        for wv in self.tab_webviews.values() {
+            let _ = wv.evaluate_script(clear_js);
+        }
+        let profile = AppConfig::profile_dir();
+        for sub in ["Cache", "Code Cache", "GPUCache"] {
+            let mut p = profile.clone();
+            p.push("EBWebView");
+            p.push("Default");
+            p.push(sub);
+            let _ = fs::remove_dir_all(p);
+        }
+        self.config.last_session_urls.clear();
+        self.config.save();
+        self.show_toast(window, "Кэш, Cookies и локальные данные очищены");
+    }
+
+    fn load_unpacked_extension(&mut self, window: &Window, raw_path: &str) {
+        let p = PathBuf::from(raw_path.trim());
+        let manifest_path = p.join("manifest.json");
+        if !self.config.unpacked_extension_paths.contains(&raw_path.to_string()) {
+            self.config.unpacked_extension_paths.push(raw_path.to_string());
+        }
+        if let Ok(raw_manifest) = fs::read_to_string(&manifest_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_manifest) {
+                let ext_name = val
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unpacked Extension")
+                    .to_string();
+                let mut js_acc = String::new();
+                let mut css_acc = String::new();
+                if let Some(cs_arr) = val.get("content_scripts").and_then(|v| v.as_array()) {
+                    for cs in cs_arr {
+                        if let Some(js_files) = cs.get("js").and_then(|v| v.as_array()) {
+                            for jf in js_files {
+                                if let Some(rel) = jf.as_str() {
+                                    if let Ok(code) = fs::read_to_string(p.join(rel)) {
+                                        js_acc.push_str(&code);
+                                        js_acc.push('\n');
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(css_files) = cs.get("css").and_then(|v| v.as_array()) {
+                            for cf in css_files {
+                                if let Some(rel) = cf.as_str() {
+                                    if let Ok(code) = fs::read_to_string(p.join(rel)) {
+                                        css_acc.push_str(&code);
+                                        css_acc.push('\n');
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !js_acc.is_empty() || !css_acc.is_empty() {
+                    self.config.custom_userscripts.push(CustomUserScript {
+                        id: self.next_tab_id + 1000,
+                        name: ext_name,
+                        domain_pattern: "*".to_string(),
+                        enabled: true,
+                        js_code: js_acc,
+                        css_code: css_acc,
+                    });
+                }
+            }
+        }
+        self.config.save();
+        flags::apply_environment_flags(&self.config);
+        self.sync_all_views();
+        self.show_toast(window, "Расширение подключено");
+    }
+
+    fn spawn_remote_filter_update(&mut self) {
+        let subs = self.config.filter_subscriptions.clone();
+        let proxy = self.proxy.clone();
+
+
+        std::thread::spawn(move || {
+            let mut updated_subs = Vec::new();
+            let mut combined_domains = HashSet::new();
+
+            for mut sub in subs {
+                if !sub.enabled {
+                    updated_subs.push(sub);
+                    continue;
+                }
+
+                let ps_cmd = format!(
+                    "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; (Invoke-WebRequest -Uri '{}' -UseBasicParsing -TimeoutSec 12).Content",
+                    sub.url.replace('\'', "")
+                );
+
+                if let Ok(output) = Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                    .output()
+                {
+                    if output.status.success() {
+                        let body = String::from_utf8_lossy(&output.stdout);
+                        let parsed = shield::parse_filter_list_domains(&body);
+                        if !parsed.is_empty() {
+                            sub.rule_count = parsed.len();
+                            sub.last_updated = "Обновлено по сети".to_string();
+                            for d in parsed {
+                                combined_domains.insert(d);
+                            }
+                        } else {
+                            sub.last_updated = "Активно".to_string();
+                        }
+                    } else {
+                        sub.last_updated = "Ошибка сети".to_string();
+                    }
+                } else {
+                    sub.last_updated = "Ошибка запуска".to_string();
+                }
+
+                updated_subs.push(sub);
+            }
+
+            let mut domains_vec: Vec<String> = combined_domains.into_iter().collect();
+            domains_vec.sort();
+            let total_rules = domains_vec.len();
+            AppConfig::save_remote_domains(&domains_vec);
+
+            let _ = proxy.send_event(UserEvent::FiltersUpdated {
+                subscriptions: updated_subs,
+                domains: domains_vec,
+                total_rules,
+            });
+        });
+    }
+
+    fn reload_internal_page(&mut self, window: &Window) {
+        let url = match self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            Some(t) => t.url.clone(),
+            None => return,
+        };
+        if !url.starts_with("onyx://") {
+            return;
+        }
+        let dto = self.build_state_dto();
+        let state_json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+        let html = ui::build_internal_page_html(&url, &self.config, &state_json);
+        if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+            let _ = wv.load_html(&html);
+        }
+        self.resize_all(window);
+        self.sync_all_views();
+    }
+
+    fn handle_ipc(&mut self, window: &Window, raw: &str) {
+        let payload: IpcPayload = match serde_json::from_str(raw) {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+
+        match payload.cmd.as_str() {
+            "shell_ready" => {
+                self.sync_all_views();
+            }
+            "drag_window" => {
+                let _ = window.drag_window();
+            }
+            "window_control" => {
+                if let Some(act) = payload.action {
+                    match act.as_str() {
+                        "close" => std::process::exit(0),
+                        "minimize" => window.set_minimized(true),
+                        "toggle_maximize" => window.set_maximized(!window.is_maximized()),
+                        _ => {}
+                    }
+                }
+            }
+            "shell_dropdown" => {
+                let count = payload.count.unwrap_or(0).min(6);
+                let items = payload
+                    .items
+                    .clone()
+                    .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+                self.show_dropdown(window, count, items);
+            }
+            "dropdown_ready" => {
+                if let Some(items) = self.pending_dropdown.clone() {
+                    if let Some(wv) = &self.dropdown_webview {
+                        let script = format!(
+                            "if(window.__onyxSetItems) window.__onyxSetItems({});",
+                            items
+                        );
+                        let _ = wv.evaluate_script(&script);
+                    }
+                }
+            }
+            "omni_pick" => {
+                self.hide_dropdown();
+                let kind = payload.kind.clone().unwrap_or_else(|| "url".to_string());
+                match kind.as_str() {
+                    "tab" => {
+                        if let Some(id) = payload.tab_id {
+                            self.switch_to_tab(window, id);
+                        }
+                    }
+                    "new_tab" => {
+                        self.create_new_tab(window, "onyx://home");
+                    }
+                    _ => {
+                        if let Some(target) = payload.target.clone() {
+                            if !target.trim().is_empty() {
+                                self.navigate_active(window, &target);
+                            }
+                        }
+                    }
+                }
+            }
+            "new_tab" => {
+                let target = payload.url.as_deref().unwrap_or("onyx://home");
+                self.create_new_tab(window, target);
+            }
+            "switch_tab" => {
+                if let Some(id) = payload.tab_id {
+                    self.switch_to_tab(window, id);
+                }
+            }
+            "close_tab" => {
+                let id = payload.tab_id.unwrap_or(self.active_tab_id);
+                self.close_tab(window, id);
+            }
+            "freeze_tab" => {
+                if let Some(id) = payload.tab_id {
+                    self.freeze_tab(id);
+                    self.show_toast(window, "Вкладка выгружена из памяти (0 МБ)");
+                }
+            }
+            "cryo_all_bg" => {
+                let c = self.freeze_all_background_tabs();
+                self.show_toast(window, &format!("Фоновые вкладки ({}) выгружены", c));
+            }
+            "purge_ram" => {
+                self.purge_and_trim_ram(window);
+            }
+            "open_downloads" => {
+                self.open_downloads_folder(window);
+            }
+            "clear_browsing_data" => {
+                self.clear_browsing_data(window);
+            }
+            "request_wallpaper" => {
+                if !self.wallpaper_url.is_empty() {
+                    if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                        let json = serde_json::to_string(&self.wallpaper_url)
+                            .unwrap_or_else(|_| "\"\"".to_string());
+                        let script = format!(
+                            "if(window.__onyxSetWallpaper) window.__onyxSetWallpaper({});",
+                            json
+                        );
+                        let _ = wv.evaluate_script(&script);
+                    }
+                }
+            }
+            "pick_wallpaper" => {
+                if let Some(path) = pick_wallpaper_dialog() {
+                    self.config.home_wallpaper = path;
+                    self.config.save();
+                    self.wallpaper_url =
+                        load_wallpaper_data_url(&self.config.home_wallpaper);
+                    self.reload_internal_page(window);
+                    self.show_toast(window, "Фон новой вкладки обновлен");
+                }
+            }
+            "clear_wallpaper" => {
+                self.config.home_wallpaper.clear();
+                self.config.save();
+                self.wallpaper_url.clear();
+                self.reload_internal_page(window);
+                self.show_toast(window, "Фон новой вкладки убран");
+            }
+            "clear_history" => {
+                self.config.history.clear();
+                self.config.save();
+                self.reload_internal_page(window);
+                self.show_toast(window, "Журнал очищен");
+            }
+            "menu_toggle" => {
+                self.toggle_menu(window);
+            }
+            "menu_close" => {
+                self.close_menu();
+            }
+            "menu_action" => {
+                self.close_menu();
+                match payload.action.as_deref().unwrap_or("") {
+                    "new_tab" => self.create_new_tab(window, "onyx://home"),
+                    "history" => self.navigate_active(window, "onyx://history"),
+                    "bookmarks" => self.navigate_active(window, "onyx://home"),
+                    "downloads" => self.open_downloads_folder(window),
+                    "extensions" => self.navigate_active(window, "onyx://extensions"),
+                    "settings" => self.navigate_active(window, "onyx://settings"),
+                    "zoom_in" | "zoom_out" => {
+                        let step: i32 = if payload.action.as_deref() == Some("zoom_in") {
+                            10
+                        } else {
+                            -10
+                        };
+                        let next = (self.config.default_zoom_percent as i32 + step).clamp(50, 200);
+                        self.config.default_zoom_percent = next as u32;
+                        self.config.save();
+                        self.apply_zoom();
+                        self.open_menu(window);
+                    }
+                    "maximize" => window.set_maximized(!window.is_maximized()),
+                    "quit" => std::process::exit(0),
+                    _ => {}
+                }
+            }
+            "load_unpacked_extension" => {
+                if let Some(p) = payload.path {
+                    self.load_unpacked_extension(window, &p);
+                }
+            }
+            "update_filter_lists" => {
+                if let Some(new_cfg) = payload.config {
+                    self.config = new_cfg;
+                    self.config.save();
+                }
+                self.spawn_remote_filter_update();
+            }
+            "navigate" => {
+                if let Some(u) = payload.url {
+                    self.hide_dropdown();
+                    self.navigate_active(window, &u);
+                }
+            }
+            "nav_back" => {
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    let _ = wv.evaluate_script("window.history.back();");
+                }
+            }
+            "nav_forward" => {
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    let _ = wv.evaluate_script("window.history.forward();");
+                }
+            }
+            "nav_reload" => {
+                let current_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "onyx://home".to_string());
+                self.navigate_active(window, &current_url);
+            }
+            "reload_current" => {
+                let current_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "onyx://home".to_string());
+                self.navigate_active(window, &current_url);
+            }
+            "set_search_engine" => {
+                if let Some(eng) = payload.engine {
+                    self.config.search_engine = eng;
+                    self.config.save();
+                    self.sync_all_views();
+                }
+            }
+            "update_config" => {
+                if let Some(new_cfg) = payload.config {
+                    let bar_changed = self.config.compact_tabs != new_cfg.compact_tabs
+                        || self.config.zen_mode != new_cfg.zen_mode;
+                    self.config = new_cfg;
+                    self.config.save();
+                    flags::apply_environment_flags(&self.config);
+                    if bar_changed {
+                        self.resize_all(window);
+                    }
+                    self.enforce_warm_pool_limit();
+                    self.sync_all_views();
+                }
+            }
+            "reset_config" => {
+                self.config = AppConfig::default();
+                self.config.save();
+                flags::apply_environment_flags(&self.config);
+                self.resize_all(window);
+                let current_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "onyx://settings".to_string());
+                self.navigate_active(window, &current_url);
+                self.show_toast(window, "Настройки сброшены по умолчанию");
+            }
+            "page_meta" => {
+                if let Some(id) = payload.tab_id {
+                    let mut recorded: Option<(String, String)> = None;
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        if let Some(url) = payload.url {
+                            if !url.starts_with("data:") && !url.starts_with("about:") {
+                                t.url = url;
+                            }
+                        }
+                        if let Some(title) = payload.title {
+                            if !title.trim().is_empty() {
+                                t.title = title;
+                            }
+                        }
+                        t.loading_since = None;
+                        if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                            recorded = Some((t.title.clone(), t.url.clone()));
+                        }
+                    }
+                    if let Some((title, url)) = recorded {
+                        let before = self.config.history.len();
+                        let head = self
+                            .config
+                            .history
+                            .first()
+                            .map(|h| h.url.clone())
+                            .unwrap_or_default();
+                        self.config.record_history(&title, &url);
+                        let changed = self.config.history.len() != before
+                            || self.config.history.first().map(|h| h.url.clone()) != Some(head);
+                        if changed {
+                            self.config.save();
+                        }
+                    }
+                    self.sync_all_views();
+                }
+            }
+            "scroll_pos" => {
+                if let (Some(id), Some(sy)) = (payload.tab_id, payload.scroll_y) {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.scroll_y = sy;
+                    }
+                }
+            }
+            "shield_blocked" => {
+                let add = payload.count.unwrap_or(1);
+                self.blocked_counter.fetch_add(add, Ordering::Relaxed);
+                self.sync_all_views();
+            }
+            "hotkey" => {
+                if let Some(act) = payload.action {
+                    match act.as_str() {
+                        "new_tab" => self.create_new_tab(window, "onyx://home"),
+                        "close_tab" => self.close_tab(window, self.active_tab_id),
+                        "focus_url" => {
+                            if self.config.zen_mode {
+                                self.config.zen_mode = false;
+                                self.resize_all(window);
+                            }
+                            let _ = self
+                                .shell_webview
+                                .evaluate_script("if(window.__onyxFocusUrl) window.__onyxFocusUrl();");
+                        }
+                        "open_spotlight" => {
+                            let is_internal = self
+                                .tabs
+                                .iter()
+                                .find(|t| t.id == self.active_tab_id)
+                                .map(|t| t.url.starts_with("onyx://"))
+                                .unwrap_or(false);
+                            if is_internal {
+                                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                                    let _ = wv.evaluate_script(
+                                        "if(window.__onyxOpenSpotlight) window.__onyxOpenSpotlight();",
+                                    );
+                                }
+                            } else {
+                                if self.config.zen_mode {
+                                    self.config.zen_mode = false;
+                                    self.resize_all(window);
+                                }
+                                let _ = self.shell_webview.evaluate_script(
+                                    "if(window.__onyxFocusUrl) window.__onyxFocusUrl();",
+                                );
+                            }
+                        }
+                        "toggle_zen" => {
+                            self.config.zen_mode = !self.config.zen_mode;
+                            self.config.save();
+                            self.resize_all(window);
+                            self.sync_all_views();
+                        }
+                        "next_tab" => {
+                            if self.tabs.len() > 1 {
+                                if let Some(pos) =
+                                    self.tabs.iter().position(|t| t.id == self.active_tab_id)
+                                {
+                                    let next_id = self.tabs[(pos + 1) % self.tabs.len()].id;
+                                    self.switch_to_tab(window, next_id);
+                                }
+                            }
+                        }
+                        "cryo_all" => {
+                            let c = self.freeze_all_background_tabs();
+                            self.show_toast(window, &format!("Выгружено фоновых вкладок: {}", c));
+                        }
+                        "trim_ram" => {
+                            self.purge_and_trim_ram(window);
+                        }
+                        "open_settings" | "open_customize" => {
+                            self.navigate_active(window, "onyx://settings");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_periodic_tick(&mut self) {
+        let now = Instant::now();
+        if now.duration_since(self.last_tick) < Duration::from_secs(2) {
+            return;
+        }
+        self.last_tick = now;
+
+        let timed_out: Vec<(u64, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.loading_since
+                    .map(|s| now.duration_since(s) >= Duration::from_secs(20))
+                    .unwrap_or(false)
+            })
+            .map(|t| (t.id, t.url.clone()))
+            .collect();
+
+        for (id, url) in timed_out {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                t.loading_since = None;
+                t.title = "Не удалось загрузить страницу".to_string();
+            }
+            if let Some(wv) = self.tab_webviews.get(&id) {
+                let html = ui::build_error_page(&url, &self.config.language);
+                let _ = wv.load_html(&html);
+            }
+        }
+
+        if self.config.auto_cryo_seconds > 0 {
+            let threshold = Duration::from_secs(self.config.auto_cryo_seconds);
+            let to_freeze: Vec<u64> = self
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.tier == TabTier::Warm
+                        && !t.is_pinned
+                        && now.duration_since(t.last_active) >= threshold
+                })
+                .map(|t| t.id)
+                .collect();
+
+            for id in to_freeze {
+                self.freeze_tab(id);
+            }
+        }
+
+        if self.config.auto_trim_minutes > 0 {
+            let trim_interval = Duration::from_secs(self.config.auto_trim_minutes * 60);
+            if now.duration_since(self.last_auto_trim) >= trim_interval {
+                self.last_auto_trim = now;
+                let _ = self.mem_ctrl.trim_working_set();
+            }
+        }
+
+        self.sync_all_views();
+    }
+}
+
+fn main() {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let window = WindowBuilder::new()
+        .with_title("Onyx")
+        .with_decorations(false)
+        .with_inner_size(LogicalSize::new(1340.0, 860.0))
+        .with_min_inner_size(LogicalSize::new(680.0, 460.0))
+        .with_position(LogicalPosition::new(80.0, 50.0))
+        .build(&event_loop)
+        .expect("Failed to create window");
+
+    paint_window_black(&window);
+    let mut app = BrowserApp::new(&window, proxy);
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
+
+        match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                app.on_periodic_tick();
+            }
+            Event::UserEvent(user_ev) => match user_ev {
+                UserEvent::IpcMessage(raw) => {
+                    app.handle_ipc(&window, &raw);
+                }
+                UserEvent::ToastExpired(seq) => {
+                    if seq == app.toast_seq {
+                        app.toast_webview = None;
+                    }
+                }
+                UserEvent::DownloadStarted { name } => {
+                    app.show_toast(&window, &format!("Загрузка: {}", name));
+                }
+                UserEvent::DownloadDone { name, size } => {
+                    app.show_download_popup(&window, &name, size);
+                }
+                UserEvent::DownloadExpired(seq) => {
+                    if seq == app.download_seq {
+                        app.download_webview = None;
+                    }
+                }
+                UserEvent::FiltersUpdated {
+                    subscriptions,
+                    domains,
+                    total_rules,
+                } => {
+                    app.config.filter_subscriptions = subscriptions;
+                    app.config.save();
+                    app.remote_domains = Arc::new(domains);
+                    app.sync_all_views();
+                    app.show_toast(&window, &format!(
+                        "Базы фильтрации обновлены ({} доменов)",
+                        total_rules
+                    ));
+                }
+            },
+            Event::WindowEvent { event, .. } => match event {
+                WindowEvent::CloseRequested => {
+                    app.save_session_state();
+                    *control_flow = ControlFlow::Exit;
+                }
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    app.resize_all(&window);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    });
+}
