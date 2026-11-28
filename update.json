@@ -1,10 +1,10 @@
 {
-    "version":  "1.0.4",
-    "tag":  "v1.0.4",
+    "version":  "1.0.5",
+    "tag":  "v1.0.5",
     "download":  "https://github.com/REDTY12/ONYX/releases/latest/download/onyx.exe",
     "setup":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Setup.exe",
     "portable":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Portable-x64.zip",
     "force":  false,
-    "notes":  "Сохранение сессий и настроек между запусками и обновлениями: данные привязаны к папке onyx.exe, добавлена миграция профиля и корректное завершение. Импорт из Chrome, Edge, Brave, Yandex и Firefox, браузер по умолчанию, один экземпляр, Drag to Tab и Вставить и перейти.",
-    "published_at":  "2026-11-28T16:13:21Z"
+    "notes":  "Новая иконка приложения: прозрачный фон, качественные размеры 16-256, корректный значок в панели задач и диспетчере задач (AppUserModelID и обновление ресурса PE).",
+    "published_at":  "2026-11-28T16:39:02Z"
 }
