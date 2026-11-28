@@ -994,6 +994,134 @@ pub fn build_site_init_script(
         return true;
     }};
 
+    window.__onyxTranslateState = null;
+
+    window.__onyxTranslatePage = function(target) {{
+        try {{
+            if (window.__onyxTranslateState) {{
+                window.__onyxTranslateState.forEach(function(pair) {{
+                    try {{ pair.node.nodeValue = pair.original; }} catch (_) {{}}
+                }});
+                window.__onyxTranslateState = null;
+                postIpc({{ cmd: "translate_status", action: "restored" }});
+                return;
+            }}
+            const skipTags = {{ SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, CODE: 1, PRE: 1, TEXTAREA: 1, INPUT: 1 }};
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            const nodes = [];
+            let current = walker.nextNode();
+            while (current) {{
+                const parent = current.parentElement;
+                const text = current.nodeValue;
+                if (parent && !skipTags[parent.tagName] && text && text.trim().length > 1) {{
+                    nodes.push(current);
+                    if (nodes.length >= 320) break;
+                }}
+                current = walker.nextNode();
+            }}
+            if (!nodes.length) {{
+                postIpc({{ cmd: "translate_status", action: "empty" }});
+                return;
+            }}
+            const saved = [];
+            const chunks = [];
+            let chunk = [];
+            let chunkLength = 0;
+            nodes.forEach(function(node) {{
+                const text = node.nodeValue;
+                if (chunkLength + text.length > 1400 && chunk.length) {{
+                    chunks.push(chunk);
+                    chunk = [];
+                    chunkLength = 0;
+                }}
+                chunk.push(node);
+                chunkLength += text.length + 1;
+            }});
+            if (chunk.length) chunks.push(chunk);
+
+            function translateIndividually(group, position) {{
+                if (position >= group.length) {{
+                    setTimeout(next, 60);
+                    return;
+                }}
+                const node = group[position];
+                const single = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
+                    encodeURIComponent(target) + "&dt=t&q=" + encodeURIComponent(node.nodeValue);
+                fetch(single)
+                    .then(function(response) {{ return response.json(); }})
+                    .then(function(data) {{
+                        const parts = data && data[0];
+                        if (parts && parts.length) {{
+                            let translated = "";
+                            parts.forEach(function(part) {{
+                                if (part && part[0]) translated += part[0];
+                            }});
+                            if (translated) {{
+                                saved.push({{ node: node, original: node.nodeValue }});
+                                node.nodeValue = translated;
+                            }}
+                        }}
+                        setTimeout(function() {{ translateIndividually(group, position + 1); }}, 60);
+                    }})
+                    .catch(function() {{
+                        failed = true;
+                        next();
+                    }});
+            }}
+
+            postIpc({{ cmd: "translate_status", action: "started" }});
+            let index = 0;
+            let failed = false;
+
+            function next() {{
+                if (index >= chunks.length || failed) {{
+                    window.__onyxTranslateState = saved;
+                    postIpc({{ cmd: "translate_status", action: failed ? "error" : "done" }});
+                    return;
+                }}
+                const group = chunks[index];
+                index += 1;
+                const joined = group.map(function(node) {{ return node.nodeValue; }}).join("\n");
+                const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
+                    encodeURIComponent(target) + "&dt=t&q=" + encodeURIComponent(joined);
+                fetch(url)
+                    .then(function(response) {{ return response.json(); }})
+                    .then(function(data) {{
+                        const parts = data && data[0];
+                        if (!parts || !parts.length) {{
+                            failed = true;
+                            next();
+                            return;
+                        }}
+                        let translated = "";
+                        parts.forEach(function(part) {{
+                            if (part && part[0]) translated += part[0];
+                        }});
+                        const lines = translated.split("\n");
+                        if (lines.length === group.length + 1 && lines[lines.length - 1] === "") {{
+                            lines.pop();
+                        }}
+                        if (lines.length !== group.length) {{
+                            translateIndividually(group, 0);
+                            return;
+                        }}
+                        group.forEach(function(node, i) {{
+                            saved.push({{ node: node, original: node.nodeValue }});
+                            node.nodeValue = lines[i];
+                        }});
+                        setTimeout(next, 90);
+                    }})
+                    .catch(function() {{
+                        failed = true;
+                        next();
+                    }});
+            }}
+            next();
+        }} catch (_) {{
+            postIpc({{ cmd: "translate_status", action: "error" }});
+        }}
+    }};
+
     window.addEventListener("keydown", function(e) {{
         const k = (e.key || "").toLowerCase();
 
@@ -1035,6 +1163,11 @@ pub fn build_site_init_script(
             if (k === "r") {{
                 e.preventDefault();
                 sendKey("reader_toggle");
+                return;
+            }}
+            if (k === "t") {{
+                e.preventDefault();
+                sendKey("translate");
                 return;
             }}
             if (e.key === "1" || e.key === "2" || e.key === "3") {{

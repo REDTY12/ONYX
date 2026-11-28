@@ -1903,6 +1903,15 @@ impl BrowserApp {
             "intro_done" => {
                 self.intro_webview = None;
             }
+            "translate_status" => {
+                match payload.action.as_deref().unwrap_or("") {
+                    "started" => self.show_toast(window, "Перевод страницы..."),
+                    "done" => self.show_toast(window, "Перевод готов"),
+                    "restored" => self.show_toast(window, "Исходный текст восстановлен"),
+                    "empty" => self.show_toast(window, "На странице нет текста для перевода"),
+                    _ => self.show_toast(window, "Не удалось перевести страницу"),
+                }
+            }
             "page_alive" => {
                 if let Some(id) = payload.tab_id {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -2241,6 +2250,16 @@ impl BrowserApp {
                 self.config.save();
                 self.resize_all(window);
                 self.sync_all_views();
+            }
+            "translate" => {
+                let target = if self.config.language == "ru" { "ru" } else { "en" };
+                if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
+                    let script = format!(
+                        "if(window.__onyxTranslatePage) window.__onyxTranslatePage('{}');",
+                        target
+                    );
+                    let _ = wv.evaluate_script(&script);
+                }
             }
             "split_toggle" => {
                 self.toggle_split(window);

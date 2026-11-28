@@ -37,6 +37,7 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Проверка обновлений...", "Checking for updates..."),
     ("Автоматический Picture-in-Picture при смене вкладки", "Automatic Picture-in-Picture on tab switch"),
     ("Режим чтения (Alt+R)", "Reader mode (Alt+R)"),
+    ("Перевести страницу (Alt+T)", "Translate page (Alt+T)"),
     ("Персонализация", "Personalization"),
     ("Цвет акцента", "Accent color"),
     ("Название браузера", "Browser name"),
@@ -1077,6 +1078,9 @@ body.compact #nav-bar {
                 <button class="url-inside-btn" id="btn-shield-info" title="Защита от трекеров">
                     <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                 </button>
+                <button class="url-inside-btn" id="btn-translate" title="Перевести страницу (Alt+T)">
+                    <svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M11 5c0 4-3 7-7 8"/><path d="M6 9c1.5 3 4 5 7 6"/><path d="M13 19l4-10 4 10"/><path d="M14.5 15.5h5"/></svg>
+                </button>
                 <button class="url-inside-btn" id="btn-reader" title="Режим чтения (Alt+R)">
                     <svg viewBox="0 0 24 24"><path d="M4 5h7a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H4z"/><path d="M20 5h-7a2 2 0 0 0-2 2v12a2 2 0 0 1 2-2h7z"/></svg>
                 </button>
@@ -1295,6 +1299,10 @@ function renderIsland(state) {
 
 document.getElementById("btn-reader").addEventListener("click", function() {
     sendCmd({ cmd: "hotkey", action: "reader_toggle" });
+});
+
+document.getElementById("btn-translate").addEventListener("click", function() {
+    sendCmd({ cmd: "hotkey", action: "translate" });
 });
 
 document.getElementById("workspace-dot").addEventListener("click", function() {
