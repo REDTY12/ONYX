@@ -40,6 +40,7 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Персонализация", "Personalization"),
     ("Цвет акцента", "Accent color"),
     ("Название браузера", "Browser name"),
+    ("Часы на стартовой", "Clock on start page"),
     ("Ярлыки сайтов", "Site shortcuts"),
     ("Количество строк", "Row count"),
     ("Дополнительные настройки", "More settings"),
@@ -1763,13 +1764,14 @@ body[data-glass="deep"] .lg-surface {
     align-items: center;
     gap: 30px;
 }
-.home-brand {
-    font-size: 40px;
-    font-weight: 600;
+.home-clock {
+    font-size: 46px;
+    font-weight: 300;
     letter-spacing: -0.02em;
-    color: #3D3D42;
-    margin-bottom: -4px;
+    color: #3A3A40;
+    margin-bottom: -2px;
     user-select: none;
+    font-variant-numeric: tabular-nums;
 }
 .search-wrapper {
     position: relative;
@@ -2641,7 +2643,7 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
 
 <div id="view-home">
     <div class="home-container">
-        <div class="home-brand" id="home-brand">Onyx</div>
+        <div class="home-clock" id="home-clock">00:00</div>
         <div class="search-wrapper">
             <div class="search-box lg-surface">
                 <span class="engine-badge" id="engine-badge"></span>
@@ -4148,10 +4150,22 @@ function prepareEngineImages() {
     });
 }
 
+function updateHomeClock() {
+    const el = document.getElementById("home-clock");
+    if (!el) return;
+    const now = new Date();
+    const hours = String(now.getHours()).padStart(2, "0");
+    const minutes = String(now.getMinutes()).padStart(2, "0");
+    el.textContent = hours + ":" + minutes;
+}
+
+setInterval(updateHomeClock, 15000);
+updateHomeClock();
+
 function applyHomeChrome() {
     const badge = document.getElementById("engine-badge");
     const input = document.getElementById("home-search-input");
-    const brand = document.getElementById("home-brand");
+
     const code = currentEngine();
     if (badge) {
         const picture = ENGINE_CLEAN[code] || ENGINE_IMAGES[code];
@@ -4166,8 +4180,9 @@ function applyHomeChrome() {
             ? "Search with " + currentEngineName() + " or type a URL"
             : "Найдите в " + currentEngineName() + " или введите адрес";
     }
-    if (brand) {
-        brand.style.display = CFG.show_home_brand === false ? "none" : "block";
+    const clock = document.getElementById("home-clock");
+    if (clock) {
+        clock.style.display = CFG.show_home_brand === false ? "none" : "block";
     }
 }
 
