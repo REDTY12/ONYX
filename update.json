@@ -1,10 +1,10 @@
 {
-    "version":  "1.0.2",
-    "tag":  "v1.0.2",
+    "version":  "1.0.3",
+    "tag":  "v1.0.3",
     "download":  "https://github.com/REDTY12/ONYX/releases/latest/download/onyx.exe",
     "setup":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Setup.exe",
     "portable":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Portable-x64.zip",
     "force":  false,
-    "notes":  "Кастомизация часов: шрифт, размер, формат, секунды. Виджет даты на стартовой странице, смещение часов и поиска ниже.",
-    "published_at":  "2026-11-28T13:38:10Z"
+    "notes":  "Мгновенный перевод страницы кнопкой в адресной строке и Alt+T. Исправлен ложный экран ошибки сети: восстановлен инжектируемый скрипт, добавлен сигнал page_alive.",
+    "published_at":  "2026-11-28T14:12:10Z"
 }
