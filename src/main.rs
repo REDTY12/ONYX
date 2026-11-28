@@ -649,6 +649,25 @@ fn start_window_drag(window: &Window) {
 }
 
 #[cfg(target_os = "windows")]
+#[link(name = "shell32")]
+extern "system" {
+    fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+}
+
+fn apply_app_id() {
+    #[cfg(target_os = "windows")]
+    {
+        let app_id: Vec<u16> = "Onyx.Browser"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[link(name = "user32")]
 extern "system" {
     fn LoadImageW(
@@ -668,9 +687,7 @@ fn apply_window_icon(window: &Window) {
         const ICON_BYTES: &[u8] = include_bytes!("../assets/logo.ico");
         let mut icon_path = std::env::temp_dir();
         icon_path.push("onyx-window-icon.ico");
-        if !icon_path.exists() {
-            let _ = fs::write(&icon_path, ICON_BYTES);
-        }
+        let _ = fs::write(&icon_path, ICON_BYTES);
         let wide_path: Vec<u16> = icon_path
             .to_string_lossy()
             .encode_utf16()
@@ -2924,6 +2941,7 @@ fn main() {
         .build(&event_loop)
         .expect("Failed to create window");
 
+    apply_app_id();
     apply_window_icon(&window);
     paint_window_black(&window);
     install_frame_proc(&window);
