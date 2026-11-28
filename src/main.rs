@@ -539,6 +539,7 @@ struct BrowserApp {
     panic_prev: u64,
     peek_content: Option<WebView>,
     peek_backdrop: Option<WebView>,
+    intro_webview: Option<WebView>,
     peek_bar: Option<WebView>,
     peek_url: String,
     reader_tab: Option<u64>,
@@ -622,6 +623,7 @@ impl BrowserApp {
             panic_prev: 0,
             peek_content: None,
             peek_backdrop: None,
+            intro_webview: None,
             peek_bar: None,
             peek_url: String::new(),
             reader_tab: None,
@@ -671,6 +673,15 @@ impl BrowserApp {
                 app.create_new_tab(window, &target);
             } else {
                 app.create_new_tab(window, "onyx://home");
+            }
+        }
+
+        let force_intro = std::env::args().any(|arg| arg == "--intro");
+        if app.config.first_run || force_intro {
+            app.show_intro(window);
+            if !force_intro {
+                app.config.first_run = false;
+                app.config.save();
             }
         }
 
@@ -1889,6 +1900,9 @@ impl BrowserApp {
             "spotlight_close" => {
                 self.close_spotlight();
             }
+            "intro_done" => {
+                self.intro_webview = None;
+            }
             "media_state" => {
                 if let Some(id) = payload.tab_id {
                     match payload.action.as_deref().unwrap_or("") {
@@ -2020,6 +2034,25 @@ impl BrowserApp {
             std::process::exit(0);
         }
         self.show_toast(window, "Не удалось применить обмен");
+    }
+
+    fn show_intro(&mut self, window: &Window) {
+        self.intro_webview = None;
+        let scale = window.scale_factor();
+        let size = window.inner_size().to_logical::<f64>(scale);
+        let p = self.proxy.clone();
+        self.intro_webview = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(0.0, 0.0).into(),
+                size: WryLogicalSize::new(size.width, size.height).into(),
+            })
+            .with_background_color((0, 0, 0, 255))
+            .with_html(ui::build_intro_html())
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            })
+            .build_as_child(window)
+            .ok();
     }
 
     fn focus_url_field(&self) {

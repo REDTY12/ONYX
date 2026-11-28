@@ -5640,3 +5640,112 @@ document.body.addEventListener("mousedown", function() {
 });
 </script></body></html>"####.to_string()
 }
+pub fn build_intro_html() -> String {
+    r####"<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Onyx</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+html, body {
+    width: 100%;
+    height: 100%;
+    background: #000000;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+}
+#stage {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.035), transparent 62%), #000000;
+    animation: stageIn 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#stage.out { animation: stageOut 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+@keyframes stageIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes stageOut { from { opacity: 1; } to { opacity: 0; } }
+#word {
+    color: #F5F5F7;
+    font-size: 96px;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    transition: opacity 0.22s ease;
+}
+#word.fade { opacity: 0; }
+.f1 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif; font-weight: 700; letter-spacing: -0.03em; }
+.f2 { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-style: italic; letter-spacing: 0.01em; }
+.f3 { font-family: "SF Mono", "Cascadia Mono", "Consolas", monospace; font-weight: 500; letter-spacing: 0.12em; font-size: 72px; }
+.f4 { font-family: "Arial Black", "Segoe UI", sans-serif; font-weight: 900; letter-spacing: -0.04em; }
+.f5 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; font-weight: 200; letter-spacing: 0.28em; font-size: 74px; }
+#caption {
+    position: absolute;
+    bottom: 54px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    color: #3D3D42;
+    font-size: 12px;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    opacity: 0;
+    animation: capIn 0.6s ease 0.5s forwards;
+}
+@keyframes capIn { to { opacity: 1; } }
+#skip {
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+}
+</style>
+</head>
+<body>
+<div id="stage">
+    <div id="word" class="f1">HELLO</div>
+    <div id="caption">Onyx</div>
+    <div id="skip"></div>
+</div>
+<script>
+function post(payload) {
+    try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(payload)); } catch (_) {}
+}
+const word = document.getElementById("word");
+const stage = document.getElementById("stage");
+const classes = ["f1", "f2", "f3", "f4", "f5"];
+let step = 0;
+let finished = false;
+
+const timer = setInterval(function() {
+    word.classList.add("fade");
+    setTimeout(function() {
+        step += 1;
+        if (step >= classes.length) {
+            finish();
+            return;
+        }
+        word.className = classes[step];
+        word.classList.remove("fade");
+    }, 220);
+}, 520);
+
+function finish() {
+    if (finished) return;
+    finished = true;
+    clearInterval(timer);
+    stage.classList.add("out");
+    setTimeout(function() {
+        post({ cmd: "intro_done" });
+    }, 460);
+}
+
+document.getElementById("skip").addEventListener("mousedown", finish);
+document.addEventListener("keydown", function(e) {
+    if (e.key === "Escape" || e.key === "Enter" || e.key === " ") finish();
+});
+setTimeout(finish, 4200);
+</script>
+</body>
+</html>"####.to_string()
+}
