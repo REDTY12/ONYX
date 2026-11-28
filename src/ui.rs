@@ -4087,13 +4087,74 @@ function currentEngineName() {
     return "своём поиске";
 }
 
+const ENGINE_CLEAN = {};
+
+function stripWhiteBackground(source) {
+    return new Promise(function(resolve) {
+        const img = new Image();
+        img.onload = function() {
+            try {
+                const canvas = document.createElement("canvas");
+                canvas.width = img.naturalWidth || img.width;
+                canvas.height = img.naturalHeight || img.height;
+                const ctx = canvas.getContext("2d", { willReadFrequently: true });
+                ctx.drawImage(img, 0, 0);
+                const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const data = frame.data;
+                let hasAlpha = false;
+                for (let i = 3; i < data.length; i += 4) {
+                    if (data[i] < 250) { hasAlpha = true; break; }
+                }
+                if (hasAlpha) {
+                    resolve(source);
+                    return;
+                }
+                for (let i = 0; i < data.length; i += 4) {
+                    const r = data[i];
+                    const g = data[i + 1];
+                    const b = data[i + 2];
+                    const min = Math.min(r, g, b);
+                    let alpha = Math.round((255 - min) * 1.45);
+                    if (alpha > 255) alpha = 255;
+                    if (alpha <= 6) {
+                        data[i + 3] = 0;
+                        continue;
+                    }
+                    const af = alpha / 255;
+                    data[i] = Math.min(255, Math.max(0, Math.round((r - 255 * (1 - af)) / af)));
+                    data[i + 1] = Math.min(255, Math.max(0, Math.round((g - 255 * (1 - af)) / af)));
+                    data[i + 2] = Math.min(255, Math.max(0, Math.round((b - 255 * (1 - af)) / af)));
+                    data[i + 3] = alpha;
+                }
+                ctx.putImageData(frame, 0, 0);
+                resolve(canvas.toDataURL("image/png"));
+            } catch (_) {
+                resolve(source);
+            }
+        };
+        img.onerror = function() { resolve(source); };
+        img.src = source;
+    });
+}
+
+function prepareEngineImages() {
+    const tasks = Object.keys(ENGINE_IMAGES).map(function(key) {
+        return stripWhiteBackground(ENGINE_IMAGES[key]).then(function(clean) {
+            ENGINE_CLEAN[key] = clean;
+        });
+    });
+    Promise.all(tasks).then(function() {
+        applyHomeChrome();
+    });
+}
+
 function applyHomeChrome() {
     const badge = document.getElementById("engine-badge");
     const input = document.getElementById("home-search-input");
     const brand = document.getElementById("home-brand");
     const code = currentEngine();
     if (badge) {
-        const picture = ENGINE_IMAGES[code];
+        const picture = ENGINE_CLEAN[code] || ENGINE_IMAGES[code];
         if (picture) {
             badge.innerHTML = '<img src="' + picture + '" alt="" />';
         } else {
@@ -4208,6 +4269,7 @@ function initPage() {
         document.title = "Новая вкладка";
         document.getElementById("view-home").style.display = "block";
         applyHomeChrome();
+        prepareEngineImages();
         bindPersonalize();
         renderHome();
         attachHomeSearch();
