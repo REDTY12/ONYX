@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuickLink {
@@ -248,6 +248,23 @@ impl Default for AppConfig {
     }
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    let entries = match fs::read_dir(from) {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            let _ = fs::create_dir_all(&target);
+            copy_dir(&path, &target);
+        } else if !target.exists() {
+            let _ = fs::copy(&path, &target);
+        }
+    }
+}
+
 impl AppConfig {
     pub fn default_downloads_dir() -> String {
         if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -261,8 +278,35 @@ impl AppConfig {
         p.to_string_lossy().to_string()
     }
 
+    pub fn base_dir() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                return parent.to_path_buf();
+            }
+        }
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
+
+    pub fn migrate_legacy_data() {
+        let base = Self::base_dir();
+        let current = std::env::current_dir().unwrap_or_else(|_| base.clone());
+        if base == current {
+            return;
+        }
+        let target = base.join("data");
+        if target.join("config.json").exists() {
+            return;
+        }
+        let legacy = current.join("data");
+        if !legacy.join("config.json").exists() {
+            return;
+        }
+        let _ = fs::create_dir_all(&target);
+        copy_dir(&legacy, &target);
+    }
+
     pub fn config_path() -> PathBuf {
-        let mut p = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut p = Self::base_dir();
         p.push("data");
         let _ = fs::create_dir_all(&p);
         p.push("config.json");
@@ -274,7 +318,7 @@ impl AppConfig {
     }
 
     pub fn profile_dir_for(workspace: usize) -> PathBuf {
-        let mut p = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut p = Self::base_dir();
         p.push("data");
         if workspace == 0 {
             p.push("profile");
@@ -286,7 +330,7 @@ impl AppConfig {
     }
 
     pub fn remote_filters_path() -> PathBuf {
-        let mut p = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut p = Self::base_dir();
         p.push("data");
         let _ = fs::create_dir_all(&p);
         p.push("remote_filters.json");
@@ -311,6 +355,7 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
+        Self::migrate_legacy_data();
         let path = Self::config_path();
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {

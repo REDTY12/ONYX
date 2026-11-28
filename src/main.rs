@@ -39,6 +39,7 @@ pub enum UserEvent {
         status: String,
     },
     ExternalUrl(String),
+    Quit,
     DownloadStarted {
         name: String,
     },
@@ -2281,7 +2282,8 @@ impl BrowserApp {
         if updater::swap_in(&target) {
             let exe = std::env::current_exe().unwrap_or_default();
             let _ = Command::new(exe).spawn();
-            std::process::exit(0);
+            let _ = self.proxy.send_event(UserEvent::Quit);
+            return;
         }
         self.show_toast(window, "Не удалось применить обмен");
     }
@@ -2747,7 +2749,7 @@ impl BrowserApp {
         self.config.save();
         let exe = std::env::current_exe().unwrap_or_default();
         let _ = Command::new(exe).spawn();
-        std::process::exit(0);
+        let _ = self.proxy.send_event(UserEvent::Quit);
     }
 
     fn toggle_reader(&mut self) {
@@ -2893,6 +2895,9 @@ fn main() {
                 UserEvent::UpdateStatus { status } => {
                     app.update_status = status;
                     app.sync_all_views();
+                }
+                UserEvent::Quit => {
+                    *control_flow = ControlFlow::Exit;
                 }
                 UserEvent::ExternalUrl(text) => {
                     for line in text.lines() {

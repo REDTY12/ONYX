@@ -461,7 +461,7 @@ pub fn import_passwords_csv(config: &mut AppConfig, path: &Path) -> ImportResult
     }
     let count = entries.len();
     let payload = serde_json::to_vec(&entries).unwrap_or_default();
-    let mut dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut dir = AppConfig::base_dir();
     dir.push("data");
     let _ = fs::create_dir_all(&dir);
     let stored = crate::crypto::protect(&payload).unwrap_or(payload);
