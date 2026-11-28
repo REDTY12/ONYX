@@ -26,6 +26,15 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Очистить журнал", "Clear history"),
     ("Нет посещенных страниц", "No visited pages"),
     ("Меню", "Menu"),
+    ("О браузере", "About"),
+    ("О браузере и Обновления", "About and Updates"),
+    ("Текущая версия", "Current version"),
+    ("Состояние обновления", "Update status"),
+    ("Автоматически устанавливать обновления в фоне", "Install updates automatically in background"),
+    ("Проверка и установка", "Check and install"),
+    ("Проверить сейчас", "Check now"),
+    ("Перезапустить и обновить", "Restart and update"),
+    ("Проверка обновлений...", "Checking for updates..."),
     ("Персонализация", "Personalization"),
     ("Цвет акцента", "Accent color"),
     ("Название браузера", "Browser name"),
@@ -1947,6 +1956,11 @@ body[data-glass="deep"] .lg-surface {
     font-weight: 400;
     color: var(--text-main);
 }
+.setting-value {
+    font-size: 12px;
+    color: var(--text-muted);
+    text-align: right;
+}
 .input-text, .select-box, .textarea-box {
     background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -2263,6 +2277,10 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
             <button class="nav-tab" data-sec="sec-system">
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 1.8v2.2M15 1.8v2.2M9 20v2.2M15 20v2.2M20 9h2.2M20 15h2.2M1.8 9H4M1.8 15H4"/></svg>
                 <span>Производительность</span>
+            </button>
+            <button class="nav-tab" data-sec="sec-about">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.5"/></svg>
+                <span>О браузере</span>
             </button>
         </aside>
 
@@ -2625,6 +2643,31 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
                         <div style="display:flex; gap:8px;">
                             <input id="cfg-download-dir" class="input-text auto-save" style="width:240px;" type="text" />
                             <button class="btn" id="btn-open-dl-folder">Открыть</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="settings-section" id="sec-about">
+                <h1 class="section-title">О браузере и Обновления</h1>
+                <div class="card-group lg-surface">
+                    <div class="setting-row">
+                        <span class="setting-label">Текущая версия</span>
+                        <span class="setting-value">Onyx v__APP_VERSION__</span>
+                    </div>
+                    <div class="setting-row">
+                        <span class="setting-label">Состояние обновления</span>
+                        <span class="setting-value" id="about-status">Проверка обновлений...</span>
+                    </div>
+                    <div class="setting-row">
+                        <span class="setting-label">Автоматически устанавливать обновления в фоне</span>
+                        <label class="switch"><input id="cfg-auto-update" class="auto-save" type="checkbox" /><span class="slider"></span></label>
+                    </div>
+                    <div class="setting-row">
+                        <span class="setting-label">Проверка и установка</span>
+                        <div style="display:flex; gap:8px;">
+                            <button class="btn" id="btn-check-update">Проверить сейчас</button>
+                            <button class="btn btn-primary" id="btn-apply-update">Перезапустить и обновить</button>
                         </div>
                     </div>
                 </div>
@@ -3132,6 +3175,9 @@ function wallpaperLabel() {
 
 function populateSettingsForm() {
     document.getElementById("cfg-language").value = CFG.language || "ru";
+    const autoUpdate = document.getElementById("cfg-auto-update");
+    if (autoUpdate) autoUpdate.checked = CFG.auto_update !== false;
+    renderUpdateStatus();
     wallpaperLabel();
     document.getElementById("cfg-glass-intensity").value = CFG.glass_intensity || "deep";
     document.getElementById("cfg-compact-tabs").checked = !!CFG.compact_tabs;
@@ -3196,6 +3242,8 @@ function populateSettingsForm() {
 
 function collectSettingsFromForm() {
     CFG.language = document.getElementById("cfg-language").value || "ru";
+    const autoUpdate = document.getElementById("cfg-auto-update");
+    if (autoUpdate) CFG.auto_update = autoUpdate.checked;
     CFG.glass_intensity = document.getElementById("cfg-glass-intensity").value;
     CFG.compact_tabs = document.getElementById("cfg-compact-tabs").checked;
     CFG.zen_mode = document.getElementById("cfg-zen-mode").checked;
@@ -3295,6 +3343,9 @@ window.__onyxUpdateInternal = function(st) {
     if (PAGE_MODE === "home") {
         applyHomeChrome();
         renderHome();
+    } else if (PAGE_MODE === "settings" || PAGE_MODE === "extensions") {
+        wallpaperLabel();
+        renderUpdateStatus();
     } else if (PAGE_MODE === "history") {
         renderHistory();
     } else {
@@ -3443,6 +3494,26 @@ byId("btn-open-dl-folder", function() {
 byId("btn-pick-wallpaper", function() {
     sendCmd({ cmd: "pick_wallpaper" });
 });
+
+byId("btn-check-update", function() {
+    const el = document.getElementById("about-status");
+    if (el) el.textContent = "Проверка обновлений...";
+    sendCmd({ cmd: "check_update" });
+});
+
+byId("btn-apply-update", function() {
+    sendCmd({ cmd: "apply_update" });
+});
+
+function renderUpdateStatus() {
+    const el = document.getElementById("about-status");
+    if (!el || !STATE) return;
+    let text = STATE.update_status || "Проверка обновлений...";
+    if (STATE.update_ready && STATE.update_version) {
+        text = "Готово к установке: v" + STATE.update_version;
+    }
+    el.textContent = text;
+}
 
 byId("btn-clear-history", function() {
     sendCmd({ cmd: "clear_history" });

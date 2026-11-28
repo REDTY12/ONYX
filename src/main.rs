@@ -5,6 +5,7 @@ mod flags;
 mod memory;
 mod shield;
 mod ui;
+mod updater;
 
 use config::{AppConfig, CustomUserScript, FilterSubscription};
 use memory::MemoryController;
@@ -27,6 +28,13 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder};
 pub enum UserEvent {
     IpcMessage(String),
     ToastExpired(u64),
+    UpdateReady {
+        version: String,
+        force: bool,
+    },
+    UpdateStatus {
+        status: String,
+    },
     DownloadStarted {
         name: String,
     },
@@ -76,6 +84,9 @@ pub struct ShellStateDto {
     pub active_url: String,
     pub tabs: Vec<TabDto>,
     pub history: Vec<config::HistoryEntry>,
+    pub update_status: String,
+    pub update_version: String,
+    pub update_ready: bool,
     pub blocked_count: usize,
     pub config: AppConfig,
 }
@@ -476,6 +487,9 @@ struct BrowserApp {
     spotlight_webview: Option<WebView>,
     closed_tabs: Vec<String>,
     zen_peek: bool,
+    update_status: String,
+    update_version: String,
+    update_ready: bool,
     dropdown_epoch: u64,
     tabs_epoch: u64,
     pending_dropdown: Option<serde_json::Value>,
@@ -489,7 +503,7 @@ struct BrowserApp {
 
 impl BrowserApp {
     fn new(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Self {
-        let config = AppConfig::load();
+        let mut config = AppConfig::load();
         let remote_domains = Arc::new(AppConfig::load_remote_domains());
         flags::apply_environment_flags(&config);
 
@@ -516,6 +530,9 @@ impl BrowserApp {
 
         let mem_ctrl = MemoryController::new();
         let wallpaper_url = load_wallpaper_data_url(&config.home_wallpaper);
+        updater::cleanup_old();
+        let pending_session = std::mem::take(&mut config.pending_session);
+        let updater_proxy = proxy.clone();
 
         let mut app = Self {
             config,
@@ -535,6 +552,9 @@ impl BrowserApp {
             spotlight_webview: None,
             closed_tabs: Vec::new(),
             zen_peek: false,
+            update_status: String::from("Проверка обновлений..."),
+            update_version: String::new(),
+            update_ready: false,
             dropdown_epoch: 0,
             tabs_epoch: 0,
             pending_dropdown: None,
@@ -547,7 +567,14 @@ impl BrowserApp {
         };
 
         let mut opened = false;
-        if app.config.restore_session && !app.config.last_session_urls.is_empty() {
+        if !pending_session.is_empty() {
+            app.config.save();
+            for url in pending_session {
+                app.create_new_tab(window, &url);
+                opened = true;
+            }
+        }
+        if !opened && app.config.restore_session && !app.config.last_session_urls.is_empty() {
             let urls = app.config.last_session_urls.clone();
             for u in urls {
                 app.create_new_tab(window, &u);
@@ -564,6 +591,30 @@ impl BrowserApp {
                 app.create_new_tab(window, "onyx://home");
             }
         }
+
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            loop {
+                if let Some(info) = updater::check() {
+                    let target = updater::pending_path();
+                    if updater::download(&info, &target) {
+                        let _ = updater_proxy.send_event(UserEvent::UpdateReady {
+                            version: info.version,
+                            force: info.force,
+                        });
+                    } else {
+                        let _ = updater_proxy.send_event(UserEvent::UpdateStatus {
+                            status: String::from("Ошибка загрузки обновления"),
+                        });
+                    }
+                } else {
+                    let _ = updater_proxy.send_event(UserEvent::UpdateStatus {
+                        status: String::from("Установлена последняя версия"),
+                    });
+                }
+                std::thread::sleep(Duration::from_secs(30 * 60));
+            }
+        });
 
         app
     }
@@ -753,6 +804,9 @@ impl BrowserApp {
             active_url,
             tabs,
             history: self.config.history_for_ui(),
+            update_status: self.update_status.clone(),
+            update_version: self.update_version.clone(),
+            update_ready: self.update_ready,
             blocked_count: self.blocked_counter.load(Ordering::Relaxed),
             config: self.config.clone(),
         }
@@ -1763,8 +1817,52 @@ impl BrowserApp {
             "spotlight_close" => {
                 self.close_spotlight();
             }
+            "check_update" => {
+                self.update_status = String::from("Проверка обновлений...");
+                self.sync_all_views();
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    if let Some(info) = updater::check() {
+                        let target = updater::pending_path();
+                        if updater::download(&info, &target) {
+                            let _ = proxy.send_event(UserEvent::UpdateReady {
+                                version: info.version,
+                                force: info.force,
+                            });
+                        } else {
+                            let _ = proxy.send_event(UserEvent::UpdateStatus {
+                                status: String::from("Ошибка загрузки обновления"),
+                            });
+                        }
+                    } else {
+                        let _ = proxy.send_event(UserEvent::UpdateStatus {
+                            status: String::from("Установлена последняя версия"),
+                        });
+                    }
+                });
+            }
+            "apply_update" => {
+                self.apply_update(window);
+            }
             _ => {}
         }
+    }
+
+    fn apply_update(&mut self, window: &Window) {
+        let target = updater::pending_path();
+        if !target.exists() {
+            self.show_toast(window, "Обновление не загружено");
+            return;
+        }
+        self.config.pending_session = self.tabs.iter().map(|t| t.url.clone()).collect();
+        self.config.save();
+        if updater::swap_in(&target) {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let _ = Command::new(exe).spawn();
+            std::process::exit(0);
+        }
+        self.show_toast(window, "Не удалось применить обмен");
     }
 
     fn focus_url_field(&self) {
@@ -2050,6 +2148,21 @@ fn main() {
                 UserEvent::IpcMessage(raw) => {
                     app.handle_ipc(&window, &raw);
                 }
+                UserEvent::UpdateReady { version, force } => {
+                    app.update_version = version.clone();
+                    app.update_ready = true;
+                    app.update_status = format!("Готово к установке: v{}", version);
+                    if force {
+                        app.apply_update(&window);
+                    } else {
+                        app.show_toast(&window, &format!("Onyx v{} загружен. Перезапустите для обновления", version));
+                        app.sync_all_views();
+                    }
+                }
+                UserEvent::UpdateStatus { status } => {
+                    app.update_status = status;
+                    app.sync_all_views();
+                }
                 UserEvent::ToastExpired(seq) => {
                     if seq == app.toast_seq {
                         app.toast_webview = None;
@@ -2084,6 +2197,12 @@ fn main() {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
                     app.save_session_state();
+                    if app.update_ready && app.config.auto_update {
+                        let target = updater::pending_path();
+                        if target.exists() {
+                            let _ = updater::swap_in(&target);
+                        }
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
