@@ -145,6 +145,82 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Открытый фон", "Custom background"),
 ];
 
+const ICON_GOOGLE: &[u8] = include_bytes!("../assets/icon/google.jpg");
+const ICON_YANDEX: &[u8] = include_bytes!("../assets/icon/yandex.png");
+const ICON_DUCKDUCKGO: &[u8] = include_bytes!("../assets/icon/duckduckgo.jpg");
+const ICON_BRAVE: &[u8] = include_bytes!("../assets/icon/brave-web-browser.jpg");
+const ICON_BING: &[u8] = include_bytes!("../assets/icon/bing.jpg");
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn engine_images_json() -> String {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut map = serde_json::Map::new();
+            map.insert(
+                "google".to_string(),
+                serde_json::Value::String(format!(
+                    "data:image/jpeg;base64,{}",
+                    base64_encode(ICON_GOOGLE)
+                )),
+            );
+            map.insert(
+                "yandex".to_string(),
+                serde_json::Value::String(format!(
+                    "data:image/png;base64,{}",
+                    base64_encode(ICON_YANDEX)
+                )),
+            );
+            map.insert(
+                "duckduckgo".to_string(),
+                serde_json::Value::String(format!(
+                    "data:image/jpeg;base64,{}",
+                    base64_encode(ICON_DUCKDUCKGO)
+                )),
+            );
+            map.insert(
+                "brave".to_string(),
+                serde_json::Value::String(format!(
+                    "data:image/jpeg;base64,{}",
+                    base64_encode(ICON_BRAVE)
+                )),
+            );
+            map.insert(
+                "bing".to_string(),
+                serde_json::Value::String(format!(
+                    "data:image/jpeg;base64,{}",
+                    base64_encode(ICON_BING)
+                )),
+            );
+            serde_json::Value::Object(map).to_string()
+        })
+        .clone()
+}
+
 fn dict_json() -> String {
     let mut map = std::collections::HashMap::new();
     for (ru, en) in UI_I18N {
@@ -250,19 +326,45 @@ body[data-glass="deep"] .lg-surface {
     --lg-blur: blur(40px) saturate(220%) brightness(1.14);
 }
 #workspace-dot {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    background: #0A84FF;
-    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.45), 0 0 10px rgba(10, 132, 255, 0.35);
-    margin: 0 10px 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 9px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    margin: 0 10px 0 6px;
     cursor: pointer;
     flex-shrink: 0;
-    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1), background 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#workspace-dot::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ws-color, #0A84FF);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18);
+    flex-shrink: 0;
 }
 #workspace-dot:hover {
-    transform: scale(1.12);
+    width: auto;
+    padding: 0 9px 0 7px;
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.10);
+}
+#workspace-label {
+    font-size: 11px;
+    color: #F5F5F7;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+#workspace-dot:hover #workspace-label {
+    opacity: 1;
 }
 #island {
     display: none;
@@ -392,19 +494,45 @@ body[data-glass="deep"] .lg-surface {
     overflow: hidden;
 }
 body.compact #workspace-dot {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    background: #0A84FF;
-    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.45), 0 0 10px rgba(10, 132, 255, 0.35);
-    margin: 0 10px 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 9px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    margin: 0 10px 0 6px;
     cursor: pointer;
     flex-shrink: 0;
-    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1), background 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#workspace-dot::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ws-color, #0A84FF);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18);
+    flex-shrink: 0;
 }
 #workspace-dot:hover {
-    transform: scale(1.12);
+    width: auto;
+    padding: 0 9px 0 7px;
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.10);
+}
+#workspace-label {
+    font-size: 11px;
+    color: #F5F5F7;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+#workspace-dot:hover #workspace-label {
+    opacity: 1;
 }
 #island {
     display: none;
@@ -886,7 +1014,7 @@ body.compact #nav-bar {
 <body data-glass="deep">
 <div id="shell">
     <div id="tab-strip">
-        <button id="workspace-dot" title="Пространство: Личное"></button>
+        <button id="workspace-dot" title="Пространство"><span id="workspace-label">Личное</span></button>
         <div id="tabs-list"></div>
         <div id="tab-drag-spacer"></div>
         <div id="island">
@@ -1125,9 +1253,10 @@ function renderWorkspace(index) {
         ? ["Personal", "Work", "Private"]
         : ["Личное", "Работа", "Инкогнито+"];
     const idx = Math.min(Math.max(index, 0), 2);
-    dot.style.background = colors[idx];
-    dot.style.boxShadow = "inset 0 1px 0.5px rgba(255,255,255,0.45), 0 0 10px " + colors[idx] + "66";
+    dot.style.setProperty("--ws-color", colors[idx]);
     dot.title = (CURRENT_CFG.language === "en" ? "Space: " : "Пространство: ") + names[idx];
+    const label = document.getElementById("workspace-label");
+    if (label) label.textContent = names[idx];
 }
 
 function renderIsland(state) {
@@ -1684,6 +1813,13 @@ body[data-glass="deep"] .lg-surface {
     height: 22px;
     stroke: none;
     fill: none;
+}
+.engine-badge img {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    object-fit: cover;
+    display: block;
 }
 #home-search-input {
     flex: 1;
@@ -3033,6 +3169,7 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
 
 <script>
 const PAGE_MODE = "__PAGE_MODE__";
+const ENGINE_IMAGES = __ENGINE_ICONS__;
 const DICT = __DICT__;
 const RUDICT = {};
 Object.keys(DICT).forEach(function(k) { RUDICT[DICT[k]] = k; });
@@ -3956,7 +4093,12 @@ function applyHomeChrome() {
     const brand = document.getElementById("home-brand");
     const code = currentEngine();
     if (badge) {
-        badge.innerHTML = ENGINE_ICONS[code] || '<svg viewBox="0 0 24 24" style="stroke:#86868B;fill:none;stroke-width:1.5;"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>';
+        const picture = ENGINE_IMAGES[code];
+        if (picture) {
+            badge.innerHTML = '<img src="' + picture + '" alt="" />';
+        } else {
+            badge.innerHTML = ENGINE_ICONS[code] || '<svg viewBox="0 0 24 24" style="stroke:#86868B;fill:none;stroke-width:1.5;"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>';
+        }
     }
     if (input) {
         input.placeholder = CFG.language === "en"
@@ -4084,6 +4226,8 @@ initPage();
         .replace("__INITIAL_CONFIG__", &cfg_json)
         .replace("__INITIAL_STATE__", state_json)
         .replace("__DICT__", &dict_json())
+        .replace("__APP_VERSION__", env!("CARGO_PKG_VERSION"))
+        .replace("__ENGINE_ICONS__", &engine_images_json())
 }
 
 pub fn build_dropdown_html() -> String {
