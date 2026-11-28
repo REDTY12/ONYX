@@ -41,6 +41,18 @@ pub const UI_I18N: &[(&str, &str)] = &[
     ("Цвет акцента", "Accent color"),
     ("Название браузера", "Browser name"),
     ("Часы на стартовой", "Clock on start page"),
+    ("Часы", "Clock"),
+    ("Шрифт", "Font"),
+    ("Системный", "System"),
+    ("Малый", "Small"),
+    ("Средний", "Medium"),
+    ("Крупный", "Large"),
+    ("Размер", "Size"),
+    ("Формат", "Format"),
+    ("24 часа", "24 hours"),
+    ("12 часов", "12 hours"),
+    ("Секунды", "Seconds"),
+    ("Виджеты", "Widgets"),
     ("Ярлыки сайтов", "Site shortcuts"),
     ("Количество строк", "Row count"),
     ("Дополнительные настройки", "More settings"),
@@ -1739,7 +1751,7 @@ body[data-glass="deep"] .lg-surface {
     display: none;
     width: 100%;
     min-height: 100vh;
-    padding: 18vh 24px 56px 24px;
+    padding: 21vh 24px 56px 24px;
 }
 #home-wallpaper {
     position: fixed;
@@ -1772,6 +1784,30 @@ body[data-glass="deep"] .lg-surface {
     margin-bottom: -2px;
     user-select: none;
     font-variant-numeric: tabular-nums;
+}
+.home-clock.font-serif {
+    font-family: Georgia, "Times New Roman", serif;
+    font-weight: 400;
+}
+.home-clock.font-mono {
+    font-family: "SF Mono", "Cascadia Mono", "Consolas", monospace;
+    font-weight: 300;
+}
+.home-widgets {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: -6px;
+}
+.home-widget {
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(255, 255, 255, 0.035);
+    color: #55555C;
+    font-size: 12px;
+    letter-spacing: 0.01em;
+    user-select: none;
 }
 .search-wrapper {
     position: relative;
@@ -2644,6 +2680,9 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
 <div id="view-home">
     <div class="home-container">
         <div class="home-clock" id="home-clock">00:00</div>
+        <div class="home-widgets" id="home-widgets">
+            <div class="home-widget" id="home-date"></div>
+        </div>
         <div class="search-wrapper">
             <div class="search-box lg-surface">
                 <span class="engine-badge" id="engine-badge"></span>
@@ -2689,6 +2728,38 @@ button, .nav-tab, .row, .p-link, .swatch, .fav-item, .ext-card {
     <div class="p-row">
         <span class="p-label">Ярлыки сайтов</span>
         <label class="switch"><input id="p-show-tiles" type="checkbox" /><span class="slider"></span></label>
+    </div>
+    <span class="p-label">Часы</span>
+    <div class="p-row">
+        <span class="p-label">Шрифт</span>
+        <select id="p-clock-font" class="select-box" style="min-width:120px;">
+            <option value="sans">Системный</option>
+            <option value="serif">Serif</option>
+            <option value="mono">Monospace</option>
+        </select>
+    </div>
+    <div class="p-row">
+        <span class="p-label">Размер</span>
+        <select id="p-clock-size" class="select-box" style="min-width:120px;">
+            <option value="36">Малый</option>
+            <option value="46">Средний</option>
+            <option value="58">Крупный</option>
+        </select>
+    </div>
+    <div class="p-row">
+        <span class="p-label">Формат</span>
+        <select id="p-clock-format" class="select-box" style="min-width:120px;">
+            <option value="24">24 часа</option>
+            <option value="12">12 часов</option>
+        </select>
+    </div>
+    <div class="p-row">
+        <span class="p-label">Секунды</span>
+        <label class="switch"><input id="p-clock-seconds" type="checkbox" /><span class="slider"></span></label>
+    </div>
+    <div class="p-row">
+        <span class="p-label">Виджеты</span>
+        <label class="switch"><input id="p-widgets" type="checkbox" /><span class="slider"></span></label>
     </div>
     <div class="p-row">
         <span class="p-label">Количество строк</span>
@@ -4154,12 +4225,22 @@ function updateHomeClock() {
     const el = document.getElementById("home-clock");
     if (!el) return;
     const now = new Date();
-    const hours = String(now.getHours()).padStart(2, "0");
+    const use12 = CFG.clock_format === "12";
+    const h24 = now.getHours();
+    const hours = String(use12 ? (h24 % 12 || 12) : h24).padStart(2, "0");
     const minutes = String(now.getMinutes()).padStart(2, "0");
-    el.textContent = hours + ":" + minutes;
+    let text = hours + ":" + minutes;
+    if (CFG.clock_seconds) text += ":" + String(now.getSeconds()).padStart(2, "0");
+    if (use12) text += h24 < 12 ? " AM" : " PM";
+    el.textContent = text;
+    const dateEl = document.getElementById("home-date");
+    if (dateEl) {
+        const locale = CFG.language === "en" ? "en-US" : "ru-RU";
+        dateEl.textContent = now.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" });
+    }
 }
 
-setInterval(updateHomeClock, 15000);
+setInterval(updateHomeClock, 1000);
 updateHomeClock();
 
 function applyHomeChrome() {
@@ -4183,7 +4264,15 @@ function applyHomeChrome() {
     const clock = document.getElementById("home-clock");
     if (clock) {
         clock.style.display = CFG.show_home_brand === false ? "none" : "block";
+        clock.classList.toggle("font-serif", CFG.clock_font === "serif");
+        clock.classList.toggle("font-mono", CFG.clock_font === "mono");
+        clock.style.fontSize = String(CFG.clock_size || 46) + "px";
     }
+    const widgets = document.getElementById("home-widgets");
+    if (widgets) {
+        widgets.style.display = CFG.show_widgets === false ? "none" : "flex";
+    }
+    updateHomeClock();
 }
 
 const ACCENTS = ["#0A84FF", "#BF5AF2", "#FF375F", "#FF9F0A", "#30D158", "#64D2FF"];
@@ -4244,6 +4333,51 @@ function bindPersonalize() {
         tilesToggle.addEventListener("change", function() {
             CFG.show_tiles = this.checked;
             renderHome();
+            sendCmd({ cmd: "update_config", config: CFG });
+        });
+    }
+    const clockFont = document.getElementById("p-clock-font");
+    if (clockFont) {
+        clockFont.value = CFG.clock_font || "sans";
+        clockFont.addEventListener("change", function() {
+            CFG.clock_font = this.value;
+            applyHomeChrome();
+            sendCmd({ cmd: "update_config", config: CFG });
+        });
+    }
+    const clockSize = document.getElementById("p-clock-size");
+    if (clockSize) {
+        clockSize.value = String(CFG.clock_size || 46);
+        clockSize.addEventListener("change", function() {
+            CFG.clock_size = parseInt(this.value, 10) || 46;
+            applyHomeChrome();
+            sendCmd({ cmd: "update_config", config: CFG });
+        });
+    }
+    const clockFormat = document.getElementById("p-clock-format");
+    if (clockFormat) {
+        clockFormat.value = CFG.clock_format || "24";
+        clockFormat.addEventListener("change", function() {
+            CFG.clock_format = this.value;
+            applyHomeChrome();
+            sendCmd({ cmd: "update_config", config: CFG });
+        });
+    }
+    const clockSeconds = document.getElementById("p-clock-seconds");
+    if (clockSeconds) {
+        clockSeconds.checked = !!CFG.clock_seconds;
+        clockSeconds.addEventListener("change", function() {
+            CFG.clock_seconds = this.checked;
+            applyHomeChrome();
+            sendCmd({ cmd: "update_config", config: CFG });
+        });
+    }
+    const widgets = document.getElementById("p-widgets");
+    if (widgets) {
+        widgets.checked = CFG.show_widgets !== false;
+        widgets.addEventListener("change", function() {
+            CFG.show_widgets = this.checked;
+            applyHomeChrome();
             sendCmd({ cmd: "update_config", config: CFG });
         });
     }
