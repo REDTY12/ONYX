@@ -96,7 +96,12 @@ pub fn check() -> Option<UpdateInfo> {
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case("onyx.exe"))
-        .or_else(|| release.assets.iter().find(|a| a.name.to_lowercase().ends_with(".exe")))?;
+        .or_else(|| {
+            release.assets.iter().find(|a| {
+                let name = a.name.to_lowercase();
+                name.ends_with(".exe") && !name.contains("setup") && !name.contains("uninstall")
+            })
+        })?;
     Some(UpdateInfo {
         version: release.tag_name.trim_start_matches('v').to_string(),
         force,
