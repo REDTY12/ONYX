@@ -1,10 +1,10 @@
 {
-    "version":  "1.0.5",
-    "tag":  "v1.0.5",
+    "version":  "1.0.6",
+    "tag":  "v1.0.6",
     "download":  "https://github.com/REDTY12/ONYX/releases/latest/download/onyx.exe",
     "setup":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Setup.exe",
     "portable":  "https://github.com/REDTY12/ONYX/releases/latest/download/Onyx-Portable-x64.zip",
     "force":  false,
-    "notes":  "Новая иконка приложения: прозрачный фон, качественные размеры 16-256, корректный значок в панели задач и диспетчере задач (AppUserModelID и обновление ресурса PE).",
-    "published_at":  "2026-11-28T16:39:02Z"
+    "notes":  "Производительность: состояние интерфейса обновляется только при изменениях, конфиг передается по требованию, облегчены таймеры страниц, включены BackForwardCache, GPU-растеризация, DNS prefetch и дисковый кэш 256 МБ, параллельные загрузки и лимит рендеров 6.",
+    "published_at":  "2026-11-30T19:21:19Z"
 }
