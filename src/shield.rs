@@ -705,15 +705,16 @@ pub fn build_site_init_script(
             }});
         }}
 
-        if (EXT_SPONSOR) {{
+        if (EXT_SPONSOR && /(^|\.)(youtube\.com|youtu\.be|rutube\.ru|twitch\.tv|vk\.com|vkvideo\.ru)$/.test(window.location.hostname || "")) {{
             setInterval(function() {{
+                if (document.hidden) return;
                 const skipBtns = document.querySelectorAll(".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button");
                 skipBtns.forEach(function(b) {{ try {{ b.click(); }} catch (_) {{}} }});
                 const adShowing = document.querySelector(".ad-showing video");
                 if (adShowing && !isNaN(adShowing.duration) && adShowing.duration > 0) {{
                     adShowing.currentTime = adShowing.duration;
                 }}
-            }}, 900);
+            }}, 1800);
         }}
 
         for (let i = 0; i < USERSCRIPTS.length; i++) {{
@@ -878,7 +879,7 @@ pub fn build_site_init_script(
         document.addEventListener("play", reportMedia, true);
         document.addEventListener("pause", reportMedia, true);
         document.addEventListener("ended", reportMedia, true);
-        setInterval(reportMedia, 1600);
+        setInterval(reportMedia, 2500);
         if (document.readyState !== "loading") reportMedia();
         else window.addEventListener("DOMContentLoaded", reportMedia);
     }} catch (_) {{}}
@@ -1470,7 +1471,7 @@ pub fn build_site_init_script(
         }} catch (_) {{}}
         window.addEventListener("popstate", function() {{ setTimeout(report, 30); }});
         window.addEventListener("hashchange", function() {{ setTimeout(report, 30); }});
-        setInterval(report, 1200);
+        setInterval(function() {{ if (!document.hidden) report(); }}, 2000);
         window.addEventListener("load", report);
     }})();
 }})();"####,

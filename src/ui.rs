@@ -1250,7 +1250,10 @@ window.__onyxUpdateShell = function(state) {
         CURRENT_CFG = state.config;
         applyShellAppearance(CURRENT_CFG);
     }
-    const sig = JSON.stringify(state.tabs) + "|" + state.active_id + "|" + JSON.stringify(state.config);
+    const sig = JSON.stringify(state.tabs) + "|" + state.active_id + "|" + (state.blocked_count || 0) +
+        "|" + (state.media_playing ? state.media_title : "") +
+        "|" + (state.download_active ? "1" : "0") + (state.download_done ? "1" : "0") +
+        (state.download_name || "") + "|" + (state.workspace || 0);
     if (sig !== __shellSig.value) {
         __shellSig.value = sig;
         renderTabs(state.tabs, state.active_id);
@@ -3945,9 +3948,11 @@ window.__onyxUpdateInternal = function(st) {
         CFG = st.config;
         applyGlassMode();
     }
-    const sig = JSON.stringify(st && st.config ? st.config : {}) + "|" +
+    const sig = (st && st.tabs ? st.tabs.length : 0) + "|" +
         (st && st.history ? st.history.length : 0) + "|" +
-        (st && st.tabs ? st.tabs.length : 0);
+        JSON.stringify(CFG).length + "|" +
+        (st && st.update_status ? st.update_status : "") + "|" +
+        (st && st.update_ready ? "1" : "0");
     if (sig === __pageSig.value) {
         return;
     }

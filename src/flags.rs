@@ -104,7 +104,13 @@ pub fn build_chromium_flags(config: &AppConfig) -> String {
     if !config.hardware_acceleration {
         flags.push("--disable-gpu".to_string());
         flags.push("--disable-gpu-compositing".to_string());
+    } else {
+        flags.push("--enable-gpu-rasterization".to_string());
+        flags.push("--enable-zero-copy".to_string());
     }
+
+    flags.push("--disk-cache-size=268435456".to_string());
+    flags.push("--enable-features=BackForwardCache,ParallelDownloading".to_string());
 
     let mut disabled_features = vec![
         "OptimizationHints".to_string(),

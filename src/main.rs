@@ -100,7 +100,7 @@ pub struct ShellStateDto {
     pub split_active: bool,
     pub workspace: usize,
     pub blocked_count: usize,
-    pub config: AppConfig,
+    pub config: Option<AppConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -777,6 +777,8 @@ struct BrowserApp {
     update_status: String,
     update_version: String,
     update_ready: bool,
+    last_state_signature: String,
+    last_config_json: String,
     media_tab: Option<u64>,
     media_title: String,
     media_playing: bool,
@@ -861,6 +863,8 @@ impl BrowserApp {
             update_status: String::from("Проверка обновлений..."),
             update_version: String::new(),
             update_ready: false,
+            last_state_signature: String::new(),
+            last_config_json: String::new(),
             media_tab: None,
             media_title: String::new(),
             media_playing: false,
@@ -937,7 +941,7 @@ impl BrowserApp {
         }
 
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(30));
             loop {
                 if let Some(info) = updater::check() {
                     let target = updater::pending_path();
@@ -1117,7 +1121,43 @@ impl BrowserApp {
         }
     }
 
-    fn build_state_dto(&self) -> ShellStateDto {
+    fn state_signature(&self) -> String {
+        let mut signature = String::with_capacity(256);
+        signature.push_str(&self.active_tab_id.to_string());
+        signature.push_str("|");
+        signature.push_str(&self.blocked_counter.load(Ordering::Relaxed).to_string());
+        signature.push_str("|");
+        signature.push_str(if self.media_playing { "1" } else { "0" });
+        signature.push_str(&self.media_title);
+        signature.push_str("|");
+        signature.push_str(if self.download_active { "1" } else { "0" });
+        signature.push_str(if self.download_done { "1" } else { "0" });
+        signature.push_str(&self.download_name);
+        signature.push_str("|");
+        signature.push_str(&self.update_status);
+        signature.push_str(&self.update_version);
+        signature.push_str("|");
+        signature.push_str(&self.workspace.to_string());
+        for tab in &self.tabs {
+            signature.push_str("#");
+            signature.push_str(&tab.id.to_string());
+            signature.push_str(":");
+            signature.push_str(&tab.title);
+            signature.push_str("@");
+            signature.push_str(&tab.url);
+            signature.push_str(match tab.tier {
+                TabTier::Active => "A",
+                TabTier::Warm => "W",
+                TabTier::Cryo => "C",
+            });
+            if tab.is_pinned {
+                signature.push_str("P");
+            }
+        }
+        signature
+    }
+
+    fn build_state_dto(&self, include_config: bool) -> ShellStateDto {
         let now = Instant::now();
         let active_url = self
             .tabs
@@ -1159,7 +1199,11 @@ impl BrowserApp {
             split_active: self.split.is_some(),
             workspace: self.workspace,
             blocked_count: self.blocked_counter.load(Ordering::Relaxed),
-            config: self.config.clone(),
+            config: if include_config {
+                Some(self.config.clone())
+            } else {
+                None
+            },
         }
     }
 
@@ -1183,7 +1227,7 @@ impl BrowserApp {
         let blocked_cnt = self.blocked_counter.clone();
 
         let internal_html = if target_url.starts_with("onyx://") {
-            let dto = self.build_state_dto();
+            let dto = self.build_state_dto(true);
             let state_json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
             Some(ui::build_internal_page_html(
                 target_url,
@@ -1481,7 +1525,7 @@ impl BrowserApp {
 
         if let Some(wv) = self.tab_webviews.get(&active_id) {
             if is_internal {
-                let dto = self.build_state_dto();
+                let dto = self.build_state_dto(true);
                 let state_json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
                 let html = ui::build_internal_page_html(
                     &clean_url,
@@ -1523,7 +1567,15 @@ impl BrowserApp {
     }
 
     fn sync_all_views(&mut self) {
-        let dto = self.build_state_dto();
+        let signature = self.state_signature();
+        let config_json = serde_json::to_string(&self.config).unwrap_or_default();
+        let config_changed = config_json != self.last_config_json;
+        if signature == self.last_state_signature && !config_changed {
+            return;
+        }
+        self.last_state_signature = signature;
+        self.last_config_json = config_json;
+        let dto = self.build_state_dto(config_changed);
         if let Ok(json) = serde_json::to_string(&dto) {
             let script = format!(
                 "if(window.__onyxUpdateShell) window.__onyxUpdateShell({});",
@@ -1782,7 +1834,7 @@ impl BrowserApp {
         if !url.starts_with("onyx://") {
             return;
         }
-        let dto = self.build_state_dto();
+        let dto = self.build_state_dto(true);
         let state_json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
         let html = ui::build_internal_page_html(&url, &self.config, &state_json);
         if let Some(wv) = self.tab_webviews.get(&self.active_tab_id) {
@@ -2411,7 +2463,7 @@ impl BrowserApp {
         self.hide_dropdown();
         self.close_menu();
         self.close_spotlight();
-        let dto = self.build_state_dto();
+        let dto = self.build_state_dto(true);
         let data = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
         let html = ui::build_spotlight_html(&self.config, &data);
         let scale = window.scale_factor();
