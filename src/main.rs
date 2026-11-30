@@ -1421,6 +1421,7 @@ impl BrowserApp {
         if tab_id == self.active_tab_id {
             return;
         }
+        self.clear_media_if_tab(tab_id);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             t.tier = TabTier::Cryo;
         }
@@ -1440,6 +1441,7 @@ impl BrowserApp {
 
         let count = bg_ids.len();
         for id in bg_ids {
+            self.clear_media_if_tab(id);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                 t.tier = TabTier::Cryo;
             }
@@ -1505,6 +1507,7 @@ impl BrowserApp {
         }
 
         let active_id = self.active_tab_id;
+        self.clear_media_if_tab(active_id);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == active_id) {
             t.url = clean_url.clone();
             t.scroll_y = 0.0;
@@ -2285,6 +2288,9 @@ impl BrowserApp {
             }
             "media_state" => {
                 if let Some(id) = payload.tab_id {
+                    if !self.tabs.iter().any(|t| t.id == id) {
+                        return;
+                    }
                     match payload.action.as_deref().unwrap_or("") {
                         "playing" => {
                             self.media_tab = Some(id);
@@ -2415,6 +2421,14 @@ impl BrowserApp {
             return;
         }
         self.show_toast(window, "Не удалось применить обмен");
+    }
+
+    fn clear_media_if_tab(&mut self, tab_id: u64) {
+        if self.media_tab == Some(tab_id) {
+            self.media_tab = None;
+            self.media_playing = false;
+            self.media_title.clear();
+        }
     }
 
     fn show_intro(&mut self, window: &Window) {
